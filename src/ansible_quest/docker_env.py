@@ -25,7 +25,8 @@ class DockerError(Exception):
 
 def _run(cmd: list[str], timeout: int = 180, check: bool = True) -> subprocess.CompletedProcess:
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              encoding="utf-8", errors="replace")
     except FileNotFoundError as e:
         raise DockerError(f"command not found: {cmd[0]} — is Docker installed?") from e
     except subprocess.TimeoutExpired as e:

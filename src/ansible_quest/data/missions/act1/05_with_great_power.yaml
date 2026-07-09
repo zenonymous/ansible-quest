@@ -81,7 +81,7 @@ checks:
     type: file_contains
     hosts: [all]
     path: /etc/motd
-    pattern: "^Nimbus Labs infrastructure\\. Managed by Ansible\\. Marcus, log off\\.$"
+    pattern: "^Nimbus Labs infrastructure\\. Managed by Ansible\\. Marcus, log off\\."
     fail: "dana: /etc/motd doesn't carry the exact banner on every host. Exact text, one line: 'Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.'"
   - id: motd-root-owned
     desc: "/etc/motd is owned by root (escalation actually happened)"

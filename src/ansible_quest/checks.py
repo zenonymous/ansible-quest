@@ -54,6 +54,7 @@ def _local_run(cmd: str, workspace: Path, timeout: int = 120) -> subprocess.Comp
     return subprocess.run(
         cmd, shell=True, cwd=workspace, env=_local_env(),
         capture_output=True, text=True, timeout=timeout,
+        encoding="utf-8", errors="replace",
     )
 
 

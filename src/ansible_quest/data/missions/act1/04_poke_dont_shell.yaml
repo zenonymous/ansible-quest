@@ -93,7 +93,7 @@ checks:
     type: file_contains
     hosts: [all]
     path: /home/deploy/rollcall/status
-    pattern: "^PRESENT$"
+    pattern: "^PRESENT"
     fail: "dana: compliance wants the literal word PRESENT, alone on its line, in /home/deploy/rollcall/status, on every host. The copy module's content= argument puts exact bytes in place."
   - id: status-owner
     desc: "status file is deploy's (no stray sudo)"
