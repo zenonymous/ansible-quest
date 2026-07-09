@@ -1,0 +1,207 @@
+id: act1-03
+act: 1
+n: 3
+title: "Speak YAML"
+concept: "YAML inventory format; group hierarchies with children"
+hosts: [web01, db01, legacy-mail]
+
+briefing: |
+  > **#ops-fires** — 11:40
+  >
+  > **priya (CEO):** dana says we have an "inventory" now. love it. investor
+  > deck says we're an "infrastructure-as-code company" so please make sure
+  > the code part is true.
+  >
+  > **dana:** so. INI was a fine start, but everything else in Ansible-land —
+  > playbooks, variables, all of it — is YAML. mixed formats mean context
+  > switching, and context switching is how Gerald once dropped the prod DB.
+  >
+  > **dana:** rewrite the inventory as `inventory.yml`. and while you're at
+  > it: web and db are both *production*. legacy-mail is… whatever legacy-mail
+  > is. model that.
+
+  Convert the inventory to YAML and introduce a **parent group**: `production`
+  containing `web` and `db` as children. Same fleet, richer structure.
+
+explainer: |
+  **The same inventory, as YAML.** YAML inventory is a tree: `all` at the
+  root, groups under `children`, hosts under `hosts`, variables under `vars`:
+
+  ```yaml
+  all:
+    children:
+      web:
+        hosts:
+          web01:
+            ansible_host: 127.0.0.1
+            ansible_port: 2201
+    vars:
+      ansible_user: deploy
+  ```
+
+  **Groups can contain groups.** That's the new idea today. A group listed
+  under another group's `children` inherits into a hierarchy:
+
+  ```yaml
+  production:
+    children:
+      web: {}       # 'web' is defined elsewhere in the tree — this says
+      db: {}        # 'production is the parent of web and db'
+  ```
+
+  Now `ansible production -m ping` targets web01 *and* db01, and later a
+  variable set on `production` will flow down to every member of both
+  groups. Hierarchy is how a 200-host inventory stays sane: `all` →
+  `production` → `web` → `web01`.
+
+  YAML gotchas that bite everyone exactly once:
+  - **indentation is structure** — two spaces, never tabs;
+  - `ansible_port: 2201` (colon-space), not `ansible_port=2201`;
+  - a group with no extra settings still needs a value — `web: {}` or just
+    leave the key with nothing after it.
+
+  `ansible-inventory -i inventory.yml --graph` remains your lie detector.
+
+objectives:
+  - "Create `~/nimbus/inventory.yml`: same three hosts and groups as before, YAML format"
+  - "Add a `production` group whose children are `web` and `db` (legacy stays outside)"
+  - "Keep the shared connection vars (user, key) defined once, at `all` level"
+  - "`ansible production -i inventory.yml -m ping` answers pong from web01 and db01 — and NOT legacy-mail"
+
+hints:
+  - "Start from `all:` with two keys under it: `children:` (your groups) and `vars:` (the shared connection settings). The `production` group's children entries reference `web` and `db` — you can define the hosts inside `web`/`db` where they sit under production."
+  - "If ansible-inventory says a host is 'ungrouped' or a group vanished, your indentation put it at the wrong depth. `ansible-inventory -i inventory.yml --graph` shows the tree Ansible actually sees; fix until the graph shows production containing web and db."
+  - |
+    Shape (fill in db01 and the vars):
+    ```yaml
+    all:
+      children:
+        production:
+          children:
+            web:
+              hosts:
+                web01:
+                  ansible_host: 127.0.0.1
+                  ansible_port: 2201
+            db:
+              hosts:
+                # db01 here, port 2211
+        legacy:
+          hosts:
+            legacy-mail:
+              ansible_host: 127.0.0.1
+              ansible_port: 2231
+      vars:
+        ansible_user: deploy
+        ansible_ssh_private_key_file: ~/.ansible-quest/keys/id_ed25519
+    ```
+
+checks:
+  - id: yaml-inventory-exists
+    desc: "inventory.yml exists in the workspace"
+    type: local_file_exists
+    path: "inventory.yml"
+    fail: "dana: no inventory.yml in ~/nimbus. (inventory.yaml also fine? no — I standardize on .yml, and so does the check. sorry, I'm like this.)"
+  - id: production-graph
+    desc: "'production' is a parent group containing web01 and db01"
+    type: local_command
+    cmd: "ansible-inventory -i inventory.yml --graph production"
+    expect:
+      rc: 0
+      stdout_contains: ["web01", "db01"]
+    fail: "dana: `ansible-inventory -i inventory.yml --graph production` should show web01 and db01 under production. Either the group is missing or the children nesting is off."
+  - id: legacy-not-production
+    desc: "legacy-mail is NOT inside production"
+    type: local_command
+    cmd: "ansible-inventory -i inventory.yml --graph production"
+    expect:
+      rc: 0
+      stdout_not_regex: "legacy-mail"
+    fail: "dana: legacy-mail ended up inside production. absolutely not. that machine is load-bearing chaos — it gets its own group, outside the blast radius."
+  - id: yaml-fleet-pings
+    desc: "the whole fleet pings through inventory.yml"
+    type: ansible_ping
+    inventory: "inventory.yml"
+    pattern: all
+    fail: "dana: `ansible all -i inventory.yml -m ping` isn't green. Usually this is a connection var that got lost in translation — did ansible_user and the key survive the move to YAML?"
+
+solution: |
+  `~/nimbus/inventory.yml`:
+  ```yaml
+  all:
+    children:
+      production:
+        children:
+          web:
+            hosts:
+              web01:
+                ansible_host: 127.0.0.1
+                ansible_port: 2201
+          db:
+            hosts:
+              db01:
+                ansible_host: 127.0.0.1
+                ansible_port: 2211
+      legacy:
+        hosts:
+          legacy-mail:
+            ansible_host: 127.0.0.1
+            ansible_port: 2231
+    vars:
+      ansible_user: deploy
+      ansible_ssh_private_key_file: ~/.ansible-quest/keys/id_ed25519
+  ```
+
+  ```bash
+  ansible-inventory -i inventory.yml --graph
+  # @all:
+  #   |--@legacy:  |--legacy-mail
+  #   |--@production:
+  #   |  |--@db:   |--db01
+  #   |  |--@web:  |--web01
+  ansible production -i inventory.yml -m ping   # two hosts, no legacy-mail
+  ```
+
+  **Commentary.** The hierarchy isn't cosmetic. Next act, a variable set once
+  on `production` (say, an apt mirror or a motd banner) will apply to every
+  production host automatically, while legacy-mail — deliberately outside —
+  is untouched. Group structure is your blast-radius control.
+
+debrief: |
+  > **dana:** `--graph` looks like an org chart where everyone reports to the
+  > right person. this pleases me.
+  >
+  > **priya:** is the infrastructure code yet
+  >
+  > **dana:** the *address book* is code. infrastructure's next week. Probably.
+
+  What you learned: YAML inventory, and group children — hierarchy that will
+  later drive variable inheritance and safe targeting.
+
+autoplay:
+  files:
+    inventory.yml: |
+      all:
+        children:
+          production:
+            children:
+              web:
+                hosts:
+                  web01:
+                    ansible_host: 127.0.0.1
+                    ansible_port: 2201
+              db:
+                hosts:
+                  db01:
+                    ansible_host: 127.0.0.1
+                    ansible_port: 2211
+          legacy:
+            hosts:
+              legacy-mail:
+                ansible_host: 127.0.0.1
+                ansible_port: 2231
+        vars:
+          ansible_user: deploy
+          ansible_ssh_private_key_file: ~/.ansible-quest/keys/id_ed25519
+  commands:
+    - "ansible production -i inventory.yml -m ping"

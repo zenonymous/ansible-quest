@@ -1,0 +1,224 @@
+id: act6-03
+act: 6
+n: 3
+title: "The Lint Trap"
+concept: "ansible-lint: automated review, fixing legacy code, CI hygiene"
+hosts: [web01, web02, web03, db01, lb01]
+
+workspace_files:
+  legacy/tmpclean.yml: |
+    # gerald's tmp cleaner. runs at 3am. do not ask why 3am. (found taped
+    # inside the server cabinet — carol)
+    - hosts: all
+      become: yes
+      tasks:
+        - shell: echo "# nimbus tmp cleaner" > /etc/cron.d/nimbus-tmpclean
+          ignore_errors: yes
+        - shell: echo "0 3 * * * root find /tmp -name 'nimbus-*' -mtime +7 -delete" >> /etc/cron.d/nimbus-tmpclean
+        - shell: chmod 644 /etc/cron.d/nimbus-tmpclean
+        - name: install stuff
+          apt: name=cron state=latest
+        - shell: service cron start || true
+
+briefing: |
+  > **#ops-fires** — 13:15
+  >
+  > **carol:** presenting: the LAST Gerald playbook. it cleans /tmp via
+  > cron. it is five tasks of pure folk art — appends-to-a-file-in-shell,
+  > ignore_errors, state=latest, a `|| true` for FLAVOR. it also,
+  > technically, works. which is the scary part.
+  >
+  > **dana:** we're adopting **ansible-lint** as a gate: nothing merges
+  > unless it passes. new hire — rehabilitate `legacy/tmpclean.yml` in
+  > place: same outcome (the cron file, cron running), zero lint
+  > complaints. do NOT just silence rules; fix the actual sins.
+  >
+  > **carol:** run the linter FIRST. read what it says. it's the code
+  > review Gerald never got.
+
+  **ansible-lint** encodes years of community scar tissue as checks.
+  Learn to read its output, fix real problems, and know (rarely!) when
+  a rule deserves a documented exception.
+
+explainer: |
+  ```bash
+  ansible-lint legacy/tmpclean.yml
+  ```
+
+  Output is a list of `rule-id: message` + file:line, ending with a count.
+  What it will say about Gerald's opus, and why each rule exists:
+
+  | complaint | the scar tissue behind it |
+  |---|---|
+  | `no-changed-when` (shell tasks) | shell always claims changed → audits lie |
+  | `command-instead-of-module` / shell-echo-to-file | `copy`/`lineinfile`/`cron` exist and are idempotent |
+  | `ignore-errors` | shrugs hide real failures (you KNOW the better way now) |
+  | `package-latest` | `state=latest` = surprise upgrades on random runs |
+  | `unnamed-task` | recaps full of `shell` tell you nothing at 3am |
+  | `truthy` (`become: yes`) | YAML's yes/no ambiguity; use `true`/`false` |
+  | `fqcn` (`apt:` bare) | full names (`ansible.builtin.apt`) survive collection collisions |
+
+  The rehabilitation recipe you already know from Act 2: whole-file
+  content with `copy` (the cron entry is two known lines — assert the
+  file), `state: present`, real names, FQCN, `true` not `yes`. The
+  right module for cron jobs is literally **`ansible.builtin.cron`** —
+  but a `/etc/cron.d` file via `copy` is also idiomatic and easier to
+  assert; either passes.
+
+  **Profiles & exceptions.** Lint has escalating profiles (`basic` →
+  `production`). Rules can be skipped per-file or per-task with a
+  `# noqa: rule-id` comment — the documented-exception mechanism. The
+  discipline: a noqa needs a WHY next to it, or a reviewer deletes it.
+  (Your rollout playbook's append-log shell from Act 5 would earn exactly
+  that kind of annotated exception.)
+
+  In CI, `ansible-lint` exits non-zero on findings — same contract as
+  `quest check`: green or it doesn't ship. Wire it before humans review;
+  robots catch the boring stuff, humans review intent.
+
+objectives:
+  - "Run `ansible-lint legacy/tmpclean.yml` and READ the findings (count them — it's impressive for 5 tasks)"
+  - "Rewrite the playbook in place: same end state (a valid `/etc/cron.d/nimbus-tmpclean` with Gerald's 3am find-and-delete line, mode 0644, cron installed + running/enabled), zero shell tasks, no ignore_errors, no state=latest, everything named, FQCN, truthy-clean"
+  - "`ansible-lint legacy/tmpclean.yml` exits clean (zero findings)"
+  - "It still WORKS: run it, verify the cron file on all five boxes, re-run changed=0 — lint-clean AND idempotent AND converged. All three, always"
+
+hints:
+  - "Three tasks replace five: (1) ansible.builtin.apt cron state=present, (2) ansible.builtin.copy with the full two-line file content + mode '0644', (3) ansible.builtin.service cron started+enabled. Add names, become: true (not yes), FQCN everywhere."
+  - "Iterate: fix → ansible-lint → fix. If it flags risky-file-permissions, your copy lacks mode. If jinja[spacing]-ish pedantry appears, do what it says — the linter is annoying and right, the worst combination. The cron line must be EXACT (checks compare): 0 3 * * * root find /tmp -name 'nimbus-*' -mtime +7 -delete"
+  - |
+    The copy task that satisfies both lint and cron:
+    ```yaml
+    - name: Nimbus tmp-clean cron job
+      ansible.builtin.copy:
+        content: |
+          # nimbus tmp cleaner (ansible-managed; rehabilitated from legacy)
+          0 3 * * * root find /tmp -name 'nimbus-*' -mtime +7 -delete
+        dest: /etc/cron.d/nimbus-tmpclean
+        owner: root
+        group: root
+        mode: "0644"
+    ```
+
+checks:
+  - id: lint-clean
+    desc: "ansible-lint passes with zero findings"
+    type: local_command
+    cmd: "ansible-lint legacy/tmpclean.yml"
+    expect: {rc: 0}
+    timeout: 300
+    fail: "carol: the linter still objects (its output is right there — it names the rule AND the line). Fix the sin, not the messenger."
+  - id: no-shell-remains
+    desc: "the folk art is gone (no shell/ignore_errors/latest)"
+    type: local_command
+    cmd: "grep -Eq 'shell:|ignore_errors|state=latest|state: latest' legacy/tmpclean.yml; test $? -eq 1"
+    expect: {rc: 0}
+    fail: "carol: I still see shell/ignore_errors/latest in there. Rehabilitation means the PATTERNS leave, not just the warnings."
+  - id: cron-file-everywhere
+    desc: "the cron entry exists, correct and 0644, on all five boxes"
+    type: file_contains
+    hosts: [all]
+    path: /etc/cron.d/nimbus-tmpclean
+    pattern: "^0 3 \\* \\* \\* root find /tmp -name 'nimbus-\\*' -mtime \\+7 -delete$"
+    fail: "dana: the cron line is missing or mangled on a box. Same outcome as Gerald's version — that was the deal. Exact line, exact schedule."
+  - id: cron-file-mode
+    desc: "cron.d file has sane ownership and mode"
+    type: file_stat
+    hosts: [all]
+    path: /etc/cron.d/nimbus-tmpclean
+    mode: "644"
+    owner: root
+    fail: "carol: /etc/cron.d files need root:root 0644 — cron silently IGNORES files with weird permissions. Silent ignoring. In a scheduler. Add mode/owner to the copy."
+  - id: cron-running
+    desc: "cron service is running and enabled fleet-wide"
+    type: service_active
+    hosts: [all]
+    service: cron
+    fail: "dana: cron isn't running somewhere — Gerald's `service cron start || true` at least TRIED. service module, started + enabled."
+  - id: idempotent
+    desc: "the rehabilitated playbook re-runs clean"
+    type: playbook_idempotent
+    playbook: "legacy/tmpclean.yml"
+    fail: "dana: lint-clean but not idempotent — congratulations on inventing a NEW category of problem. copy with stable content can't be the culprit; check for a service task doing restarted or an apt update_cache reporting changed."
+
+solution: |
+  `legacy/tmpclean.yml`, rehabilitated:
+  ```yaml
+  ---
+  - name: Nimbus tmp cleaner (rehabilitated from Gerald-era folk art)
+    hosts: all
+    become: true
+    tasks:
+      - name: Cron installed
+        ansible.builtin.apt:
+          name: cron
+          state: present
+
+      - name: Nimbus tmp-clean cron job
+        ansible.builtin.copy:
+          content: |
+            # nimbus tmp cleaner (ansible-managed; rehabilitated from legacy)
+            0 3 * * * root find /tmp -name 'nimbus-*' -mtime +7 -delete
+          dest: /etc/cron.d/nimbus-tmpclean
+          owner: root
+          group: root
+          mode: "0644"
+
+      - name: Cron running and enabled
+        ansible.builtin.service:
+          name: cron
+          state: started
+          enabled: true
+  ```
+
+  **Commentary.** Line up the before/after: five tasks → three; two
+  appends that could double (incident 34's cousin!) → one asserted file;
+  a shrug (`ignore_errors`) and a flavor-`|| true` → actual state checks;
+  `latest` → `present`. None of these fixes needed the linter — YOU knew
+  every one from Acts 2–3. That's the real insight about lint: it's not
+  teaching you rules, it's *enforcing at scale what the team already
+  knows*, so review time goes to design instead of spotting `state=latest`
+  for the hundredth time. Gate CI with it and the Geralds of the future
+  get their review before they leave for Portugal.
+
+debrief: |
+  > **carol:** zero findings, changed=0 re-run, cron file byte-identical
+  > on five boxes. I've added lint to the merge gate and printed Gerald's
+  > original as a HISTORICAL DOCUMENT. it goes next to the layout tree.
+  >
+  > **dana:** two missions left. tomorrow: proving a role works WITHOUT
+  > touching the fleet — molecule. then friday… friday is the whole
+  > company, end to end, zero hands. rest up.
+
+  What you learned: reading lint findings as encoded experience, the
+  rehabilitation patterns, profiles, disciplined noqa, lint as CI gate.
+
+autoplay:
+  files:
+    legacy/tmpclean.yml: |
+      ---
+      - name: Nimbus tmp cleaner (rehabilitated from Gerald-era folk art)
+        hosts: all
+        become: true
+        tasks:
+          - name: Cron installed
+            ansible.builtin.apt:
+              name: cron
+              state: present
+
+          - name: Nimbus tmp-clean cron job
+            ansible.builtin.copy:
+              content: |
+                # nimbus tmp cleaner (ansible-managed; rehabilitated from legacy)
+                0 3 * * * root find /tmp -name 'nimbus-*' -mtime +7 -delete
+              dest: /etc/cron.d/nimbus-tmpclean
+              owner: root
+              group: root
+              mode: "0644"
+
+          - name: Cron running and enabled
+            ansible.builtin.service:
+              name: cron
+              state: started
+              enabled: true
+  commands:
+    - "ansible-playbook legacy/tmpclean.yml"

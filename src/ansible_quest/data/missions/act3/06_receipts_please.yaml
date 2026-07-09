@@ -1,0 +1,217 @@
+id: act3-06
+act: 3
+n: 6
+title: "Receipts, Please"
+concept: "register — capturing task results and acting on them"
+hosts: [web01, web02, db01]
+
+setup:
+  - host: web01
+    cmd: "mkdir -p /opt/nimbus/app && echo '1.4.2' > /opt/nimbus/app/VERSION"
+  - host: web02
+    cmd: "mkdir -p /opt/nimbus/app && echo '1.4.2' > /opt/nimbus/app/VERSION"
+  - host: db01
+    cmd: "mkdir -p /opt/nimbus/app && echo '1.3.9-hotfix' > /opt/nimbus/app/VERSION"
+
+briefing: |
+  > **#ops-fires** — 17:12
+  >
+  > **priya:** last thing this week I promise — the auditors want a "deploy
+  > receipt" on every server: what app version is on the box, checked and
+  > written down BY the automation, dated.
+  >
+  > **carol:** and I want the same receipt to flag version skew. I have a
+  > suspicion about db01. it has hotfix energy.
+  >
+  > **dana:** each box has `/opt/nimbus/app/VERSION`. read it — with a task,
+  > not your eyeballs — and produce `/opt/nimbus/receipt.txt` from what you
+  > READ. if a box's version doesn't match `expected_app_version` in
+  > group_vars, the receipt says so, loudly.
+
+  New tool: **`register`** — every task returns data; catch it in a
+  variable and the play can *react* to the machine, not just talk at it.
+
+explainer: |
+  **`register`** stores a task's full result in a variable:
+
+  ```yaml
+  - name: Read the deployed version
+    ansible.builtin.command: cat /opt/nimbus/app/VERSION
+    register: version_out
+    changed_when: false      # reading is not changing — keep audits honest
+  ```
+
+  What's inside `version_out`? Everything the module reported:
+  `version_out.stdout` (the string you want), `.rc`, `.stderr`,
+  `.stdout_lines` (handy list form). Inspect one with
+  `- debug: var=version_out` when exploring — it's a dict like any other.
+
+  Registered variables are **per host**: web01's `version_out` holds
+  web01's file. They flow into everything downstream — templates,
+  conditionals, more tasks:
+
+  ```jinja
+  version: {{ version_out.stdout }}
+  {% if version_out.stdout != expected_app_version %}
+  WARNING: version skew!
+  {% endif %}
+  ```
+
+  Two habits that keep registered-command tasks honest:
+  - **`changed_when: false`** on read-only commands. `command` can't know
+    whether it changed anything, so it pessimistically reports `changed`
+    every run — wrecking your beautiful changed=0 audits. You know it's a
+    read; say so. (The full changed_when/failed_when toolkit is Act 6.)
+  - Register names describe content (`version_out`), not mechanics
+    (`result1`) — plays full of `result1.stdout` are write-only code.
+
+objectives:
+  - "Add `expected_app_version: \"1.4.2\"` to `group_vars/all.yml`"
+  - "`~/nimbus/act3/receipts.yml` on `production`: read each box's `/opt/nimbus/app/VERSION` with a registered `command` task (`changed_when: false`)"
+  - "Template `/opt/nimbus/receipt.txt` on each box: a line `deployed: <what you read>`, a line `expected: {{ expected_app_version }}`, and — only when they differ — a line starting `WARNING: version skew`"
+  - "Run it. Two clean receipts and one loud one (carol was right about db01). Re-run: changed=0 except the receipt is stable too — fully clean"
+
+hints:
+  - "Three parts: command+register+changed_when task, then a template task whose .j2 uses the registered var and an {% if %} for the warning. The play targets production; the template naturally renders per host because the registered var is per host."
+  - "Whitespace bites here: `cat` output has no trailing newline but Jinja comparisons are exact — compare `version_out.stdout | trim` (a Jinja FILTER, your first!) against the expected var to be safe. If the receipt shows 'deployed:' empty, your register name and the template's variable don't match."
+  - |
+    receipt.txt.j2, essentially complete:
+    ```jinja
+    deployed: {{ version_out.stdout | trim }}
+    expected: {{ expected_app_version }}
+    {% if version_out.stdout | trim != expected_app_version %}
+    WARNING: version skew on {{ inventory_hostname }}
+    {% endif %}
+    ```
+
+checks:
+  - id: expected-var
+    desc: "expected_app_version lives in group_vars"
+    type: local_command
+    cmd: "grep -q 'expected_app_version' group_vars/all.yml"
+    expect: {rc: 0}
+    fail: "dana: expected_app_version belongs in group_vars/all.yml — the expectation is policy, policy is data."
+  - id: registered-read
+    desc: "the playbook reads VERSION via register (and keeps it changed_when: false)"
+    type: local_command
+    cmd: "grep -q 'register:' act3/receipts.yml && grep -q 'changed_when: false' act3/receipts.yml"
+    expect: {rc: 0}
+    fail: "dana: I need to see register: (that's the lesson) and changed_when: false (that's the hygiene) in receipts.yml."
+  - id: receipts-match-reality
+    desc: "every receipt contains the version actually on that box"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /opt/nimbus/receipt.txt
+    pairs:
+      - {shell: "cat /opt/nimbus/app/VERSION", template: "deployed: {out}"}
+    fail: "dana: a receipt's 'deployed:' line doesn't match the box's real VERSION file. The receipt must contain what the task READ — if you typed 1.4.2 into the template, that's a confession, not a receipt."
+  - id: clean-receipts-quiet
+    desc: "web receipts (matching versions) carry no warning"
+    type: file_not_contains
+    hosts: [web01, web02]
+    path: /opt/nimbus/receipt.txt
+    pattern: "WARNING"
+    fail: "carol: the web boxes match expected — their receipts should NOT cry skew. Your {% if %} fires always; check the comparison (trim!)."
+  - id: skew-flagged
+    desc: "db01's receipt screams about the hotfix"
+    type: file_contains
+    host: db01
+    path: /opt/nimbus/receipt.txt
+    pattern: "WARNING: version skew"
+    fail: "carol: db01 runs 1.3.9-hotfix and its receipt is SILENT about it?? that's the exact skew this system exists to catch. The {% if %} needs to compare read-vs-expected."
+  - id: idempotent
+    desc: "receipts.yml re-runs fully clean"
+    type: playbook_idempotent
+    playbook: "act3/receipts.yml"
+    inventory: "inventory.yml"
+    fail: "dana: not changed=0 on re-run. If it's the command task: changed_when: false. If it's the template: something unstable in the .j2 (dates go in comments about templates, not in receipts that get compared)."
+
+solution: |
+  `group_vars/all.yml` gains:
+  ```yaml
+  expected_app_version: "1.4.2"
+  ```
+
+  `act3/templates/receipt.txt.j2`:
+  ```jinja
+  deployed: {{ version_out.stdout | trim }}
+  expected: {{ expected_app_version }}
+  {% if version_out.stdout | trim != expected_app_version %}
+  WARNING: version skew on {{ inventory_hostname }}
+  {% endif %}
+  ```
+
+  `~/nimbus/act3/receipts.yml`:
+  ```yaml
+  ---
+  - name: Deploy receipts
+    hosts: production
+    become: true
+    tasks:
+      - name: Read deployed version
+        ansible.builtin.command: cat /opt/nimbus/app/VERSION
+        register: version_out
+        changed_when: false
+
+      - name: Write the receipt
+        ansible.builtin.template:
+          src: templates/receipt.txt.j2
+          dest: /opt/nimbus/receipt.txt
+  ```
+
+  **Commentary.** This is the act's ideas compounding: `register` feeds a
+  *fact you gathered yourself* into a template, guarded by a conditional,
+  kept audit-clean by `changed_when: false`. The play now has a
+  read-decide-write loop — it observes the machine and responds. That
+  pattern (probe, register, act on the result) is most of what "advanced"
+  playbooks do; you'll lean on it hard in Act 6's error handling.
+
+debrief: |
+  > **carol:** CALLED IT. db01: "1.3.9-hotfix". Gerald hotfixed prod and
+  > told no one, and it took a TEMPLATE to rat him out. posthumously.
+  > career-wise.
+  >
+  > **dana:** he's not dead, carol, he's in Portugal.
+  >
+  > **dana:** new hire — that's Act 3. variables, facts, loops, handlers,
+  > templates, register. your playbooks are getting genuinely good. which
+  > is why next week we're going to talk about the fact that they're all
+  > sitting in one directory like a JUNK DRAWER. roles. monday. rest up.
+
+  What you learned: register captures results per host; changed_when: false
+  keeps reads honest; registered data + templates + conditionals = plays
+  that react. **Act 3 complete.**
+
+autoplay:
+  files:
+    group_vars/all.yml: |
+      banner_text: "Nimbus Labs. Role: unassigned."
+      nimbus_users:
+        - {name: alice, team: backend}
+        - {name: bob, team: data}
+        - {name: carol, team: sre}
+      nimbus_packages: [git, jq, sqlite3, ncdu]
+      expected_app_version: "1.4.2"
+    act3/templates/receipt.txt.j2: |
+      deployed: {{ version_out.stdout | trim }}
+      expected: {{ expected_app_version }}
+      {% if version_out.stdout | trim != expected_app_version %}
+      WARNING: version skew on {{ inventory_hostname }}
+      {% endif %}
+    act3/receipts.yml: |
+      ---
+      - name: Deploy receipts
+        hosts: production
+        become: true
+        tasks:
+          - name: Read deployed version
+            ansible.builtin.command: cat /opt/nimbus/app/VERSION
+            register: version_out
+            changed_when: false
+
+          - name: Write the receipt
+            ansible.builtin.template:
+              src: templates/receipt.txt.j2
+              dest: /opt/nimbus/receipt.txt
+  commands:
+    - "ansible-playbook -i inventory.yml act3/receipts.yml"

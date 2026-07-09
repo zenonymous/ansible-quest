@@ -1,0 +1,202 @@
+id: act4-04
+act: 4
+n: 4
+title: "House Rules"
+concept: "ansible.cfg in depth; project layout as an interface; ansible-config"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 15:55
+  >
+  > **dana:** watched alice type `ansible-playbook -i inventory.yml site.yml`
+  > four times, and the fifth time she forgot the -i and ansible cheerfully
+  > did NOTHING against an empty inventory. "no hosts matched." no error.
+  > nothing. that's a papercut factory.
+  >
+  > **carol:** config drift, but for humans.
+  >
+  > **dana:** finish the project's ansible.cfg so the repo runs itself:
+  > default inventory, sane output, no .retry litter. and write the layout
+  > down in a README stub — when we hire ops person #2, "read the repo"
+  > must be the whole onboarding.
+
+  Your `ansible.cfg` has been one line since Act 1. Time to make the
+  project directory a **complete, self-describing interface**.
+
+explainer: |
+  **ansible.cfg** is looked up in order: `$ANSIBLE_CONFIG` env var →
+  `./ansible.cfg` (the project one — ours) → `~/.ansible.cfg` → system
+  `/etc/ansible/ansible.cfg`. First found wins, no merging — which is why
+  a per-project file is the sane home: it travels with the repo.
+
+  Settings that earn their place (all under `[defaults]` unless noted):
+
+  ```ini
+  [defaults]
+  inventory = inventory.yml        ; THE fix: no more -i
+  host_key_checking = False        ; you know this one
+  retry_files_enabled = False      ; no .retry file litter on failures
+  interpreter_python = auto_silent ; hush the python-discovery banner
+  # roles_path = roles             ; default already finds ./roles; set it
+                                   ; explicitly if you add shared paths
+  [privilege_escalation]
+  ; become = True                  ; possible, but we prefer explicit
+                                   ; become: in plays — magic sudo scares carol
+  ```
+
+  Verify what's in force — never guess:
+  ```bash
+  ansible-config dump --only-changed   # every setting differing from default + WHERE it came from
+  ```
+
+  **Layout as interface.** With config + conventions, the repo now reads:
+
+  ```
+  ~/nimbus/
+  ├── ansible.cfg          # how to run
+  ├── inventory.yml        # what exists
+  ├── requirements.yml     # what to install
+  ├── site.yml             # entry point: converge everything
+  ├── group_vars/ host_vars/   # data
+  ├── roles/               # capabilities
+  └── act*/                # (your training scratch — real repos: playbooks/)
+  ```
+
+  Someone who has never met you can now: clone → `ansible-galaxy collection
+  install -r requirements.yml` → `ansible-playbook site.yml`. That's the
+  whole point of this act. Write it down for them.
+
+objectives:
+  - "Extend `~/nimbus/ansible.cfg`: default `inventory = inventory.yml`, `retry_files_enabled = False`, `interpreter_python = auto_silent` (keep host_key_checking)"
+  - "Prove the papercut is dead: `ansible web -m ping` and `ansible-playbook site.yml` work from `~/nimbus` with NO `-i`"
+  - "`ansible-config dump --only-changed` shows your inventory setting coming from the project file"
+  - "Write `~/nimbus/README.md`: the layout tree and the three onboarding commands (install deps, ping fleet, converge)"
+
+hints:
+  - "All three new lines go under the existing [defaults] section. Then literally just run `ansible web -m ping` bare — if it says 'no hosts matched', the cfg isn't being read (are you in ~/nimbus?) or the key is misspelled (it's `inventory`, singular)."
+  - "ansible-config dump --only-changed prints each changed setting with its origin file — grep it for DEFAULT_HOST_LIST to see the inventory one. If it shows a different ansible.cfg path than ~/nimbus/ansible.cfg, an ANSIBLE_CONFIG env var or cwd surprise is hijacking you."
+  - |
+    The finished cfg:
+    ```ini
+    [defaults]
+    inventory = inventory.yml
+    host_key_checking = False
+    retry_files_enabled = False
+    interpreter_python = auto_silent
+    ```
+    README.md needs at minimum: the tree, and
+    `ansible-galaxy collection install -r requirements.yml` /
+    `ansible all -m ping` / `ansible-playbook site.yml`.
+
+checks:
+  - id: cfg-complete
+    desc: "ansible.cfg carries the house rules"
+    type: local_file_contains
+    path: "ansible.cfg"
+    patterns:
+      - "(?i)inventory\\s*=\\s*inventory.yml"
+      - "(?i)retry_files_enabled\\s*=\\s*False"
+      - "(?i)interpreter_python\\s*=\\s*auto_silent"
+    fail: "dana: ansible.cfg is missing house rules (inventory / retry_files_enabled / interpreter_python). The papercut factory remains open."
+  - id: no-dash-i-needed
+    desc: "bare `ansible web -m ping` works from the project dir"
+    type: local_command
+    cmd: "ansible web -m ping"
+    expect: {rc: 0, stdout_contains: "pong"}
+    fail: "alice: I typed `ansible web -m ping` with no -i, from your repo, and it didn't pong. The inventory default isn't landing — check `ansible-config dump --only-changed`."
+  - id: config-provenance
+    desc: "ansible-config confirms the project file is in charge"
+    type: local_command
+    cmd: "ansible-config dump --only-changed"
+    expect: {rc: 0, stdout_contains: "inventory.yml"}
+    fail: "dana: `ansible-config dump --only-changed` doesn't show the inventory override. Either the cfg isn't being picked up from this directory or the setting didn't parse (INI section headers matter)."
+  - id: readme-exists
+    desc: "README.md onboards ops hire #2"
+    type: local_file_contains
+    path: "README.md"
+    patterns: ["site.yml", "requirements.yml", "(?i)inventory"]
+    fail: "dana: README.md should at least mention the entry point (site.yml), the deps file, and the inventory. 'Read the repo' only works if the repo says something."
+  - id: site-still-green
+    desc: "and site.yml still converges, -i-lessly"
+    type: playbook_idempotent
+    playbook: "site.yml"
+    fail: "dana: `ansible-playbook site.yml` (no -i!) should run and re-run clean. If it suddenly targets nothing, your cfg inventory path is wrong relative to the project dir."
+
+solution: |
+  `~/nimbus/ansible.cfg`:
+  ```ini
+  [defaults]
+  inventory = inventory.yml
+  host_key_checking = False
+  retry_files_enabled = False
+  interpreter_python = auto_silent
+  ```
+
+  `~/nimbus/README.md` (core of it):
+  ```markdown
+  # Nimbus Labs infrastructure
+
+  ## Quick start
+      ansible-galaxy collection install -r requirements.yml
+      ansible all -m ping          # can you reach the fleet?
+      ansible-playbook site.yml    # converge everything
+
+  ## Layout
+      ansible.cfg     — project config (default inventory, house rules)
+      inventory.yml   — the fleet + groups
+      group_vars/, host_vars/ — data per group/host
+      roles/          — nimbus_web, nimbus_base
+      site.yml        — single entry point
+      requirements.yml — collection deps
+  ```
+
+  **Commentary.** Notice which check exercised what: the bare
+  `ansible web -m ping` proves *defaults*, `ansible-config dump` proves
+  *provenance* (when config misbehaves, provenance is the debugging tool),
+  and the README proves you can explain your own repo. The "no hosts
+  matched, exit 0" trap alice hit is genuinely nasty in CI — a pipeline
+  that converges nothing, green. Your cfg just made it impossible here.
+  **Act 4 complete** — from junk drawer to professional project in four missions.
+
+debrief: |
+  > **alice:** `ansible-playbook site.yml`. that's it. that's the tweet.
+  >
+  > **dana:** README approved. carol printed the layout tree and taped it
+  > to the wall, which for carol is basically a hug.
+  >
+  > **priya:** (bursting in) GREAT timing everyone, we just closed the
+  > Series A and I bought THREE more servers and also we handle REAL
+  > CUSTOMER DATA starting next month, dana says we need to talk about
+  > "secrets" and "not putting passwords in git"???
+  >
+  > **dana:** …act 5 starts monday. bring coffee.
+
+  What you learned: ansible.cfg lookup order & the settings worth having;
+  ansible-config dump for provenance; project layout as onboarding.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory.yml
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+    README.md: |
+      # Nimbus Labs infrastructure
+
+      ## Quick start
+          ansible-galaxy collection install -r requirements.yml
+          ansible all -m ping
+          ansible-playbook site.yml
+
+      ## Layout
+          ansible.cfg      — project config (default inventory)
+          inventory.yml    — the fleet + groups
+          group_vars/, host_vars/ — data
+          roles/           — nimbus_web, nimbus_base
+          site.yml         — single entry point
+          requirements.yml — collection dependencies
+  commands:
+    - "ansible web -m ping"
+    - "ansible-playbook site.yml"

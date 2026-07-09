@@ -1,0 +1,283 @@
+id: act2-05
+act: 2
+n: 5
+title: "Look Before You Leap"
+concept: "Check mode (--check, --diff) and tags — running slices, previewing changes"
+hosts: [web01, db01]
+
+briefing: |
+  > **#ops-fires** — 17:58 (friday. of course it's friday.)
+  >
+  > **priya:** team! investor demo MONDAY 9am. nothing changes on the servers
+  > until after. dana says tell you "freeze means freeze".
+  >
+  > **dana:** freeze means freeze. HOWEVER. I also want us able to rebuild
+  > everything at 8am monday if a box dies at 7:59. so, new hire, your
+  > weekend homework — it's small, don't groan:
+  >
+  > **dana:** collect the act's work into one `site.yml` — packages, motd,
+  > web stack, maintenance page, marcus. tag the pieces. then prove to me,
+  > IN WRITING, that running it would change *nothing* — without running it.
+  > there's a flag for exactly that. find it.
+
+  Assemble `~/nimbus/act2/site.yml` with **tags**, then use **check mode**
+  to audit the freeze without violating it.
+
+explainer: |
+  **Check mode** (`--check`) runs the whole playbook *pretending*: every
+  task reports what it WOULD change, touches nothing. Add `--diff` and
+  file-modifying tasks show the actual line-level diff they'd apply:
+
+  ```bash
+  ansible-playbook -i inventory.yml site.yml --check --diff
+  ```
+
+  `changed=0` in a `--check` recap is a *statement about reality*: "the
+  fleet already matches the code." That's a freeze audit. A `--check` run
+  showing changes is drift — reality wandered away from the repo (or
+  someone marcus'd a server by hand).
+
+  **Tags** label tasks or whole plays so you can run slices:
+
+  ```yaml
+  - name: Install nginx
+    ansible.builtin.apt: {name: nginx, state: present}
+    tags: [web]
+  ```
+
+  ```bash
+  ansible-playbook site.yml --list-tags        # what tags exist
+  ansible-playbook site.yml --tags web         # only 'web' tasks
+  ansible-playbook site.yml --skip-tags users  # everything except
+  ```
+
+  When a play has tags, its tasks inherit them — tag at the widest true
+  scope, like variables. Tags + check mode compose: `--tags web --check`
+  answers "is JUST the web stack converged?" — surgical questions, zero risk.
+
+  **One structural note:** a playbook can hold multiple plays (different
+  `hosts:` per play) — that's how one `site.yml` covers web-only work AND
+  fleet-wide work. "Everything, one command" playbooks are conventionally
+  named `site.yml`; Act 4 formalizes the layout.
+
+objectives:
+  - "`~/nimbus/act2/site.yml`: the act's state in one file — base packages + motd (all production), nginx + maintenance page (web), marcus (production). Multiple plays welcome"
+  - "Tags on every play/task: at least `base`, `web`, and `users` must appear in `--list-tags`"
+  - "It must be truly assembled, not aspirational: a normal run ends green, and a re-run gives `changed=0`"
+  - "The freeze audit: `ansible-playbook -i inventory.yml act2/site.yml --check --diff` right after — confirm changed=0. That transcript is what dana wants 'in writing'"
+  - "Leave the sshd hardening OUT (its restart task isn't idempotent — you know this, it bothered you yesterday)"
+
+hints:
+  - "Three plays: hosts production (tags: base) with htop/curl + motd; hosts web (tags: web) with the nginx tasks + maintenance page from missions 1-2; hosts production (tags: users) with the marcus tasks from mission 3. You've already written every task — this is assembly, not invention."
+  - "Check your tags with --list-tags before anything else. If a re-run isn't changed=0, you probably imported the ssh restart or wrote a fresh non-idempotent task; run with --check --diff to see exactly which task claims it would change what."
+  - |
+    The shape (tasks compressed — pull them from your earlier playbooks):
+    ```yaml
+    ---
+    - name: Base state
+      hosts: production
+      become: true
+      tags: [base]
+      tasks: [ ... htop/curl apt task, motd copy task ... ]
+
+    - name: Web stack
+      hosts: web
+      become: true
+      tags: [web]
+      tasks: [ ... nginx apt, service, maint dir, maint page ... ]
+
+    - name: People
+      hosts: production
+      become: true
+      tags: [users]
+      tasks: [ ... devs group, marcus user, .ssh, key, sudoers ... ]
+    ```
+
+checks:
+  - id: site-exists
+    desc: "act2/site.yml exists"
+    type: local_file_exists
+    path: "act2/site.yml"
+    fail: "dana: no act2/site.yml. If web01 dies at 7:59 monday I am currently rebuilding it from VIBES."
+  - id: tags-present
+    desc: "tags base, web and users are defined"
+    type: local_command
+    cmd: "ansible-playbook -i inventory.yml act2/site.yml --list-tags"
+    expect: {rc: 0, stdout_contains: ["base", "web", "users"]}
+    fail: "dana: --list-tags doesn't show base, web AND users. Tag the plays — future-you running `--tags web` at 8am monday will be grateful."
+  - id: site-runs-idempotent
+    desc: "site.yml converges and re-runs clean (changed=0)"
+    type: playbook_idempotent
+    playbook: "act2/site.yml"
+    inventory: "inventory.yml"
+    fail: "dana: site.yml either fails or still changes things on re-run. It has to be BORING by the second run. --check --diff will point at the fidgety task."
+  - id: check-mode-clean
+    desc: "the freeze audit passes: --check reports no drift"
+    type: local_command
+    cmd: "ansible-playbook -i inventory.yml act2/site.yml --check"
+    expect: {rc: 0, stdout_not_regex: "changed=[1-9]"}
+    fail: "dana: check mode says the fleet would change — that's drift (or a task that misbehaves under --check). The audit isn't 'it ran', it's 'it would do NOTHING'."
+  - id: web-slice-works
+    desc: "the web slice runs alone via --tags web"
+    type: local_command
+    cmd: "ansible-playbook -i inventory.yml act2/site.yml --tags web --check"
+    expect: {rc: 0, stdout_not_regex: "changed=[1-9]"}
+    fail: "dana: `--tags web --check` should audit just the web stack, cleanly. If it changes things or hits tasks that aren't web-ish, your tag scoping leaks."
+  - id: fleet-converged-nginx
+    desc: "meanwhile, reality: nginx serving on web01"
+    type: http
+    host: web01
+    url: "http://127.0.0.1/maint/"
+    status: 200
+    contains: "back soon"
+    fail: "dana: the audit is nice but web01 isn't actually serving the maintenance page. site.yml has to REBUILD the world, not describe a world we don't have. Run it for real once."
+  - id: fleet-converged-marcus
+    desc: "and marcus exists everywhere site.yml claims"
+    type: user
+    hosts: [web01, db01]
+    user: marcus
+    fail: "dana: marcus is missing on a box — site.yml's users play didn't actually converge. Run it for real, then audit."
+
+solution: |
+  `~/nimbus/act2/site.yml` (tasks are your own from missions 1–3):
+  ```yaml
+  ---
+  - name: Base state for all production
+    hosts: production
+    become: true
+    tags: [base]
+    tasks:
+      - name: Standard tools
+        ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: yes}
+      - name: Login banner
+        ansible.builtin.copy:
+          content: "Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\n"
+          dest: /etc/motd
+
+  - name: Web stack
+    hosts: web
+    become: true
+    tags: [web]
+    tasks:
+      - name: nginx installed
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+      - name: nginx running and enabled
+        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+      - name: Maintenance dir
+        ansible.builtin.file: {path: /var/www/html/maint, state: directory, mode: "0755"}
+      - name: Maintenance page
+        ansible.builtin.copy:
+          content: |
+            <h1>Down for maintenance</h1>
+            <p>back soon - nimbus ops</p>
+          dest: /var/www/html/maint/index.html
+
+  - name: People
+    hosts: production
+    become: true
+    tags: [users]
+    tasks:
+      - name: Devs group
+        ansible.builtin.group: {name: devs, state: present}
+      - name: Marcus
+        ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: yes}
+      - name: Marcus .ssh
+        ansible.builtin.file:
+          {path: /home/marcus/.ssh, state: directory, owner: marcus, group: marcus, mode: "0700"}
+      - name: Marcus key
+        ansible.builtin.copy:
+          {src: ../keys/marcus.pub, dest: /home/marcus/.ssh/authorized_keys,
+           owner: marcus, group: marcus, mode: "0600"}
+      - name: Marcus sudo (htop only)
+        ansible.builtin.copy:
+          content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+          dest: /etc/sudoers.d/marcus
+          mode: "0440"
+          validate: "visudo -cf %s"
+  ```
+
+  ```bash
+  ansible-playbook -i inventory.yml act2/site.yml            # converge (once)
+  ansible-playbook -i inventory.yml act2/site.yml            # changed=0
+  ansible-playbook -i inventory.yml act2/site.yml --check --diff   # the audit
+  ansible-playbook -i inventory.yml act2/site.yml --tags web --check
+  ```
+
+  **Commentary.** `site.yml` is a milestone: the whole company, one command,
+  rebuildable. And check mode turns it into an *auditing tool* — the same
+  file answers both "make it so" and "is it so?". That dual use is why
+  idempotence was worth the discipline: only state-shaped code can audit.
+
+debrief: |
+  > **dana:** freeze audit received, changed=0, in writing, with diffs. I
+  > have never felt safer entering a weekend and I once worked somewhere
+  > with a CHANGE ADVISORY BOARD.
+  >
+  > **priya:** demo's ready! what could go wrong!
+  >
+  > **marcus:** (staring at monitoring) hey so how attached are we to db01
+  >
+  > **dana:** …new hire, enjoy your weekend. Monday we talk about VARIABLES,
+  > because the fleet is about to get bigger.
+
+  What you learned: --check/--diff = zero-risk audits; tags = surgical
+  slices; site.yml = the company as one command. **Act 2 complete.**
+
+autoplay:
+  files:
+    act2/site.yml: |
+      ---
+      - name: Base state for all production
+        hosts: production
+        become: true
+        tags: [base]
+        tasks:
+          - name: Standard tools
+            ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: yes}
+          - name: Login banner
+            ansible.builtin.copy:
+              content: "Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\n"
+              dest: /etc/motd
+
+      - name: Web stack
+        hosts: web
+        become: true
+        tags: [web]
+        tasks:
+          - name: nginx installed
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+          - name: nginx running and enabled
+            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+          - name: Maintenance dir
+            ansible.builtin.file: {path: /var/www/html/maint, state: directory, mode: "0755"}
+          - name: Maintenance page
+            ansible.builtin.copy:
+              content: |
+                <h1>Down for maintenance</h1>
+                <p>back soon - nimbus ops</p>
+              dest: /var/www/html/maint/index.html
+
+      - name: People
+        hosts: production
+        become: true
+        tags: [users]
+        tasks:
+          - name: Devs group
+            ansible.builtin.group: {name: devs, state: present}
+          - name: Marcus
+            ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: yes}
+          - name: Marcus .ssh
+            ansible.builtin.file:
+              {path: /home/marcus/.ssh, state: directory, owner: marcus, group: marcus, mode: "0700"}
+          - name: Marcus key
+            ansible.builtin.copy:
+              {src: ../keys/marcus.pub, dest: /home/marcus/.ssh/authorized_keys,
+               owner: marcus, group: marcus, mode: "0600"}
+          - name: Marcus sudo (htop only)
+            ansible.builtin.copy:
+              content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+              dest: /etc/sudoers.d/marcus
+              mode: "0440"
+              validate: "visudo -cf %s"
+  commands:
+    - "ansible-playbook -i inventory.yml act2/site.yml"

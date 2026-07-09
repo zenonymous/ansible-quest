@@ -1,0 +1,150 @@
+id: act1-04
+act: 1
+n: 4
+title: "Poke, Don't Shell"
+concept: "Ad-hoc commands; modules vs raw shell; ansible-doc; the setup module (facts)"
+hosts: [web01, db01, legacy-mail]
+
+briefing: |
+  > **#ops-fires** — 13:05
+  >
+  > **dana:** compliance wants proof-of-life from every server: a status file,
+  > same place, same content, same permissions, on all three boxes. Gerald's
+  > version of this was a bash for-loop over ssh that once created the file
+  > on his own laptop.
+  >
+  > **you:** how do I know what modules exist?
+  >
+  > **dana:** `ansible-doc`. it's man pages for modules. Gerald never once
+  > read it and you can see where that got us.
+  >
+  > **dana:** oh and while you're touching every box anyway — pull each
+  > machine's OS version for the compliance sheet. there's a module that
+  > knows *everything* about a host. find it.
+
+  Do it with **ad-hoc commands** — one-liners, no playbook yet. The point of
+  this mission is choosing **modules** (`file`, `copy`) over raw shell.
+
+explainer: |
+  **Ad-hoc commands** are one-off module invocations, straight from your
+  terminal:
+
+  ```bash
+  ansible <pattern> -i inventory.ini -m <module> -a "<module arguments>"
+  ```
+
+  You already used one: `-m ping`. Today's cast:
+
+  - **`file`** — manage *the existence and attributes* of paths: directories,
+    permissions, owners, symlinks. `state=directory mode=0755` means "this
+    dir exists with these perms" — run it 100 times, same result.
+  - **`copy`** — put content in place. Either `src=` a local file, or
+    `content=` an inline string. It reports `changed` only when the target
+    actually differed.
+  - **`setup`** — interrogate the host and return **facts**: OS, kernel, IPs,
+    CPUs, memory, everything. Try `-a "filter=ansible_distribution*"` to
+    avoid drowning in JSON. (Facts become variables in Act 3 — today, just look.)
+  - **`command` / `shell`** — the escape hatches: run a raw command. `shell`
+    goes through a shell (pipes, redirects work); `command` doesn't.
+
+  **Why prefer modules over `shell`?** Modules are *idempotent* (they check
+  before changing, and tell you `changed` vs `ok`), portable, and validate
+  their input. `shell` just fires; it can't tell "already fine" from "just
+  broke". Rule of thumb: if a module exists for the job, using `shell`
+  instead is a code smell. You'll feel this properly in Act 2 — for now,
+  build the habit.
+
+  **`ansible-doc`** is the module encyclopedia:
+  ```bash
+  ansible-doc -l | grep copy     # search the module list
+  ansible-doc copy               # full docs with examples at the bottom
+  ansible-doc -s file            # just the argument summary
+  ```
+
+objectives:
+  - "On ALL three hosts, ad-hoc: directory `/home/deploy/rollcall`, mode `0755` (module: `file`)"
+  - "On ALL three hosts, ad-hoc: file `/home/deploy/rollcall/status` containing exactly `PRESENT` on one line (module: `copy` with `content=`)"
+  - "Run the second command TWICE. First time every host says `changed`, second time `SUCCESS` without changed — watch idempotence happen"
+  - "Read `ansible-doc setup`, then pull just the distribution facts from db01 (`filter=ansible_distribution*`)"
+
+hints:
+  - "Pattern: `ansible all -i inventory.ini -m file -a \"...\"`. The arguments for file are in `ansible-doc -s file`: you want path, state and mode. For copy, look at `content` and `dest`."
+  - "For the exact file content use `-a 'content=\"PRESENT\\n\" dest=/home/deploy/rollcall/status'`. The \\n matters — a one-line file ends with a newline. Quote carefully: single quotes outside, double inside."
+  - |
+    Two of the four commands:
+    ```bash
+    ansible all -i inventory.ini -m file \
+      -a "path=/home/deploy/rollcall state=directory mode=0755"
+    ansible db01 -i inventory.ini -m setup -a "filter=ansible_distribution*"
+    ```
+    The copy one follows the same pattern with content= and dest=.
+
+checks:
+  - id: rollcall-dir
+    desc: "rollcall directory exists with mode 0755 on every host"
+    type: file_stat
+    hosts: [all]
+    path: /home/deploy/rollcall
+    mode: "755"
+    owner: deploy
+    fail: "dana: /home/deploy/rollcall with mode 0755 is missing (or has wrong perms) on at least one box. `-m file -a \"path=... state=directory mode=0755\"` against `all`, not against one host."
+  - id: status-content
+    desc: "status file says PRESENT on every host"
+    type: file_contains
+    hosts: [all]
+    path: /home/deploy/rollcall/status
+    pattern: "^PRESENT$"
+    fail: "dana: compliance wants the literal word PRESENT, alone on its line, in /home/deploy/rollcall/status, on every host. The copy module's content= argument puts exact bytes in place."
+  - id: status-owner
+    desc: "status file is deploy's (no stray sudo)"
+    type: file_stat
+    hosts: [all]
+    path: /home/deploy/rollcall/status
+    owner: deploy
+    fail: "dana: the status file is owned by root somewhere. You didn't need --become for files in deploy's own home — escalate only when the task demands it. (That's tomorrow's lesson, apparently.)"
+
+solution: |
+  ```bash
+  cd ~/nimbus
+
+  # 1. directory, everywhere, idempotently
+  ansible all -i inventory.ini -m file \
+    -a "path=/home/deploy/rollcall state=directory mode=0755"
+
+  # 2. exact content, everywhere — run it twice, watch changed:true become ok
+  ansible all -i inventory.ini -m copy \
+    -a 'content="PRESENT\n" dest=/home/deploy/rollcall/status'
+
+  # 3. module documentation
+  ansible-doc -s copy      # argument summary
+  ansible-doc setup        # what facts are
+
+  # 4. facts from one host
+  ansible db01 -i inventory.ini -m setup -a "filter=ansible_distribution*"
+  ```
+
+  **Commentary.** The second run of the `copy` command is the important one:
+  every host answered `SUCCESS` with `"changed": false`. The module compared
+  desired state against reality and *did nothing*, because nothing needed
+  doing. A `shell` equivalent (`echo PRESENT > ...`) would rewrite the file
+  every run and always claim it "did something" — you'd never know whether
+  your fleet was converged or churning. That one distinction is most of why
+  Ansible exists.
+
+debrief: |
+  > **dana:** three boxes, identical state, zero for-loops, and you can prove
+  > it. compliance is thrilled. well. compliance said "ok". for them that's
+  > thrilled.
+  >
+  > **marcus:** legacy-mail has a `PRESENT` file now? it's so *domesticated*.
+
+  What you learned: ad-hoc = quick module runs; modules beat shell because
+  they're idempotent and honest about `changed`; `ansible-doc` is your
+  reference; `setup` gathers facts (which will power Act 3).
+
+autoplay:
+  commands:
+    - "ansible all -i inventory.ini -m file -a 'path=/home/deploy/rollcall state=directory mode=0755'"
+    - "ansible all -i inventory.ini -m copy -a 'content=\"PRESENT\\n\" dest=/home/deploy/rollcall/status'"
+    - "ansible all -i inventory.ini -m copy -a 'content=\"PRESENT\\n\" dest=/home/deploy/rollcall/status'"
+    - "ansible db01 -i inventory.ini -m setup -a 'filter=ansible_distribution*'"

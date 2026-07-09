@@ -1,0 +1,186 @@
+id: act4-02
+act: 4
+n: 2
+title: "Defaults Are for Overriding"
+concept: "Role defaults vs vars; the override contract; one role, many configurations"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 10:41
+  >
+  > **priya:** branding update! legal says the landing pages need a footer
+  > motto. default motto: "Nimbus Labs — probably up." legal approved the
+  > joke, don't ask what it cost.
+  >
+  > **marcus:** JEFF'S page should say "Served to you personally by Jeff."
+  > I have collected 11 signatures. one is the office plant.
+  >
+  > **dana:** …the plant's signature is binding, so: new hire, teach
+  > `nimbus_web` about mottos WITHOUT anyone who uses the role needing to
+  > know it changed. default in the role, override where a host or group
+  > says otherwise. also crank Jeff's keepalive multiplier to 400, marcus
+  > says Jeff "trains harder". this is my life now.
+
+  Today is about the **variable contract of a role**: `defaults/` = polite
+  suggestions users override freely; `vars/` = the role's own constants.
+
+explainer: |
+  A reusable role speaks variables. Two places inside a role define them,
+  with VERY different politics:
+
+  - **`defaults/main.yml`** — weakest precedence *in all of Ansible*.
+    Literally everything beats a role default: group_vars, host_vars, play
+    vars, extra vars. That weakness is a feature — defaults are the role's
+    **public knobs**: "here's the sensible value; override at will."
+  - **`vars/main.yml`** — HIGH precedence: beats group_vars and host_vars,
+    loses only to task/play-scoped sets and `--extra-vars`. For the role's
+    **internal constants** — things users shouldn't casually change (paths
+    the role's own templates rely on, package name lists).
+
+  Rule of thumb: *if a user of the role might legitimately want a different
+  value, it's a default. If changing it should require editing the role,
+  it's a var.* A role whose knobs live in `vars/` is a role people fork
+  instead of reuse — the saddest fate a role can have.
+
+  So today's flow, all layers you already know:
+
+  ```
+  defaults/main.yml:   nimbus_motto: "Nimbus Labs — probably up."   ← knob
+  host_vars/web02.yml: nimbus_motto: "Served to you personally by Jeff."
+                       nimbus_keepalive_multiplier: 400              ← override wins
+  ```
+
+  …and the role's template grows `{{ nimbus_motto }}`. Users who never
+  heard of mottos get the default; Jeff gets Jeff.
+
+  Inspect the winner without deploying:
+  ```bash
+  ansible web02 -i inventory.yml -m debug -a "var=nimbus_motto"
+  ```
+  (host_vars are inventory-attached, so ad-hoc sees them; role defaults
+  only exist while the role runs — another reason they're weak.)
+
+objectives:
+  - "Add `nimbus_motto` to `roles/nimbus_web/defaults/main.yml` with the legal-approved default, and render it in a `<footer>` in `index.html.j2`"
+  - "Override in `host_vars/web02.yml`: Jeff's motto AND `nimbus_keepalive_multiplier: 400`"
+  - "Run `site.yml`: web01 serves the default motto, web02 serves Jeff's, web02's keepalive computes with 400 while web01 stays on 250"
+  - "Zero edits outside the role's defaults/template and host_vars — that's the contract holding"
+
+hints:
+  - "Three files change: defaults/main.yml (+1 line), templates/index.html.j2 (+footer line), host_vars/web02.yml (+2 lines). If you're editing site.yml or tasks/main.yml, you're off the path."
+  - "Preview before deploying: ansible web01/web02 -m debug -a 'var=nimbus_motto' — web01 shows UNDEFINED (defaults don't exist outside role runs — that's normal!), web02 shows Jeff's. If after deploy web02 still shows the default motto, the file must be host_vars/web02.yml exactly, next to inventory.yml."
+  - |
+    The three additions:
+    ```yaml
+    # roles/nimbus_web/defaults/main.yml
+    nimbus_motto: "Nimbus Labs — probably up."
+    ```
+    ```jinja
+    {# in index.html.j2, before </body> #}
+    <footer>{{ nimbus_motto }}</footer>
+    ```
+    ```yaml
+    # host_vars/web02.yml (appended)
+    nimbus_motto: "Served to you personally by Jeff."
+    nimbus_keepalive_multiplier: 400
+    ```
+
+checks:
+  - id: default-declared
+    desc: "the motto is a role default (public knob)"
+    type: local_command
+    cmd: "grep -q 'nimbus_motto' roles/nimbus_web/defaults/main.yml"
+    expect: {rc: 0}
+    fail: "dana: nimbus_motto isn't in the role's defaults/main.yml. If you put it in vars/, nobody can override it and marcus's 11 signatures were for NOTHING."
+  - id: web01-default-motto
+    desc: "web01 serves the default motto"
+    type: http
+    host: web01
+    url: "http://127.0.0.1/"
+    contains: "Nimbus Labs — probably up\\."
+    fail: "dana: web01's page doesn't show the default motto. Either the template lacks the footer or the default lacks the value — check both ends of the contract."
+  - id: web02-jeff-motto
+    desc: "web02 (Jeff) serves his personal motto"
+    type: http
+    host: web02
+    url: "http://127.0.0.1/"
+    contains: "Served to you personally by Jeff\\."
+    fail: "marcus: JEFF'S PAGE IS GENERIC. the override goes in host_vars/web02.yml — host beats role default, it's the whole ballgame."
+  - id: keepalive-split
+    desc: "web02 computes keepalive with 400, web01 still 250"
+    type: dynamic_file_contains
+    host: web02
+    path: /etc/nginx/conf.d/nimbus.conf
+    pairs:
+      - {shell: "echo $(( $(nproc) * 400 ))", template: "keepalive_requests {out};"}
+    fail: "dana: web02's keepalive isn't cpus×400. The multiplier override rides along in host_vars/web02.yml — and the template must use the VARIABLE, which mission 4.1 already insisted on. Past you had reasons."
+  - id: web01-keepalive-default
+    desc: "web01 still on the default multiplier"
+    type: dynamic_file_contains
+    host: web01
+    path: /etc/nginx/conf.d/nimbus.conf
+    pairs:
+      - {shell: "echo $(( $(nproc) * 250 ))", template: "keepalive_requests {out};"}
+    fail: "dana: web01 drifted off the default multiplier — did the override land in group_vars/web.yml instead of host_vars/web02.yml? Scope the exception to the exception."
+  - id: idempotent
+    desc: "site.yml still re-runs clean"
+    type: playbook_idempotent
+    playbook: "site.yml"
+    inventory: "inventory.yml"
+    fail: "dana: changed≠0 on re-run. New variables, same physics."
+
+solution: |
+  `roles/nimbus_web/defaults/main.yml`:
+  ```yaml
+  nimbus_keepalive_multiplier: 250
+  nimbus_motto: "Nimbus Labs — probably up."
+  ```
+
+  `roles/nimbus_web/templates/index.html.j2` gains:
+  ```jinja
+  <footer>{{ nimbus_motto }}</footer>
+  ```
+
+  `host_vars/web02.yml`:
+  ```yaml
+  banner_text: "Nimbus Labs. Role: web tier. (marcus calls me Jeff)"
+  nimbus_motto: "Served to you personally by Jeff."
+  nimbus_keepalive_multiplier: 400
+  ```
+
+  **Commentary.** Feel the precedence ladder working FOR you now: role
+  default (weakest, the role's opinion) < host_vars (the operator's
+  opinion about one machine). The role gained a feature and none of its
+  users had to change — that's the compatibility promise defaults make.
+  When you browse Galaxy roles tomorrow, the first thing to read is
+  defaults/main.yml: it *is* the role's user manual.
+
+debrief: |
+  > **marcus:** (framing a screenshot of Jeff's footer) the plant signs
+  > off too
+  >
+  > **dana:** one role, three hosts, three correct configurations, no
+  > forks. defaults are a CONTRACT and today we honored it. next up:
+  > using code OTHER people wrote — brace for the galaxy.
+
+  What you learned: defaults/ = overridable knobs (weakest precedence),
+  vars/ = internal constants (strong), and role evolution without breaking
+  users.
+
+autoplay:
+  files:
+    roles/nimbus_web/defaults/main.yml: |
+      nimbus_keepalive_multiplier: 250
+      nimbus_motto: "Nimbus Labs — probably up."
+    roles/nimbus_web/templates/index.html.j2: |
+      <html><body>
+      <h1>You reached {{ inventory_hostname }}</h1>
+      <p>serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</p>
+      <footer>{{ nimbus_motto }}</footer>
+      </body></html>
+    host_vars/web02.yml: |
+      banner_text: "Nimbus Labs. Role: web tier. (marcus calls me Jeff)"
+      nimbus_motto: "Served to you personally by Jeff."
+      nimbus_keepalive_multiplier: 400
+  commands:
+    - "ansible-playbook -i inventory.yml site.yml"

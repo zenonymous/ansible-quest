@@ -1,0 +1,13 @@
+# Global host registry. Names, SSH ports (published on 127.0.0.1) and group
+# labels are stable across the whole campaign, so an inventory written in
+# Act 1 still resolves in Act 6. http_port publishes container port 80 for
+# convenience when you want to curl from the control node.
+web01:       {ssh_port: 2201, http_port: 8081, groups: [web, production]}
+web02:       {ssh_port: 2202, http_port: 8082, groups: [web, production]}
+web03:       {ssh_port: 2203, http_port: 8083, groups: [web, production]}
+db01:        {ssh_port: 2211, groups: [db, production]}
+db02:        {ssh_port: 2212, groups: [db, production]}
+cache01:     {ssh_port: 2221, groups: [cache, production]}
+legacy-mail: {ssh_port: 2231, groups: [legacy]}
+lb01:        {ssh_port: 2251, http_port: 8080, groups: [loadbalancers, production]}
+monitor01:   {ssh_port: 2241, groups: [monitoring]}

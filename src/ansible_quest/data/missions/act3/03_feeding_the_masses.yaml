@@ -1,0 +1,221 @@
+id: act3-03
+act: 3
+n: 3
+title: "Feeding the Masses"
+concept: "Loops: loop over lists and dicts, loop variables, loops as data"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 11:58
+  >
+  > **priya:** WONDERFUL news, we hired! three! people! alice (backend),
+  > bob (data), carol (SRE — she starts by laughing at our monitoring,
+  > it's fair). they all need server accounts today.
+  >
+  > **dana:** and each team wants its "standard tools" installed everywhere:
+  > backend wants git and jq, data wants sqlite3, carol wants... let me
+  > read this... "ncdu, and for you to know that ncdu matters".
+  >
+  > **dana:** new hire — you wrote the marcus playbook. do NOT paste it
+  > three times. there's a loop construct. the shopping list goes in a
+  > VARIABLE, the task stays singular. when we hire again (priya is
+  > literally on a call) the diff should be one line of data.
+
+  **Loops**: one task, many items. Users from a list of dicts, packages
+  from a flat list, all of it data-driven.
+
+explainer: |
+  **`loop:`** repeats a task per item, with the current item in `{{ item }}`:
+
+  ```yaml
+  - name: Team tools
+    ansible.builtin.apt:
+      name: "{{ item }}"
+      state: present
+    loop: [git, jq, sqlite3, ncdu]
+  ```
+
+  Items can be **dicts** when each iteration needs several values:
+
+  ```yaml
+  - name: Accounts
+    ansible.builtin.user:
+      name: "{{ item.name }}"
+      groups: "{{ item.team }}"
+      append: yes
+    loop:
+      - {name: alice, team: backend}
+      - {name: bob, team: data}
+  ```
+
+  The output shows each item: `changed: [db01] => (item={'name': 'alice'…})`
+  — idempotence still applies *per item*.
+
+  Two idioms that separate the pros:
+
+  1. **The list lives in vars, not in the task.** Put `nimbus_users:` in
+     `group_vars/all.yml` and write `loop: "{{ nimbus_users }}"`. New hire
+     → one line of data changes, playbook untouched. (This "code = shape,
+     data = content" split becomes the whole roles story in Act 4.)
+  2. **apt takes a list natively.** For packages specifically,
+     `name: "{{ package_list }}"` — one transaction, much faster than a
+     loop of installs, same idempotence. Use loops where the *module*
+     works one-at-a-time (users, files); use list-args where the module
+     is list-aware. Knowing which is which: `ansible-doc apt` vs
+     `ansible-doc user`.
+
+objectives:
+  - "In `group_vars/all.yml`: a `nimbus_users` list (dicts: name + team) for alice/backend, bob/data, carol/sre, and a `nimbus_packages` list: git, jq, sqlite3, ncdu"
+  - "`~/nimbus/act3/team.yml` on `production`: groups backend/data/sre exist (loop), users from `nimbus_users` (loop, shell /bin/bash, append), packages from `nimbus_packages` (apt's native list — no loop needed)"
+  - "All three humans + all four tools on every production box; re-run clean"
+  - "The proof dana wants: adding a fake 4th user to the VARIABLE (then removing them) requires zero playbook edits — try it"
+
+hints:
+  - "Three tasks total: group (loop over the three team names), user (loop over nimbus_users, item.name / item.team), apt (name: \"{{ nimbus_packages }}\" — the whole list at once)."
+  - "If the user task says 'group backend does not exist', the group loop must come first. If Jinja says 'dict object has no attribute team', your loop items aren't dicts — check the group_vars indentation: each item is `- {name: alice, team: backend}` or the two-line dash form."
+  - |
+    The vars block for group_vars/all.yml:
+    ```yaml
+    nimbus_users:
+      - {name: alice, team: backend}
+      - {name: bob, team: data}
+      - {name: carol, team: sre}
+    nimbus_packages: [git, jq, sqlite3, ncdu]
+    ```
+    And the user task loops with `loop: "{{ nimbus_users }}"`, using
+    `{{ item.name }}` / `{{ item.team }}`.
+
+checks:
+  - id: vars-are-data
+    desc: "the rosters live in group_vars/all.yml"
+    type: local_command
+    cmd: "grep -q nimbus_users group_vars/all.yml && grep -q nimbus_packages group_vars/all.yml"
+    expect: {rc: 0}
+    fail: "dana: nimbus_users / nimbus_packages should be in group_vars/all.yml. The whole POINT is that hiring is a data change, not a code change."
+  - id: users-exist
+    desc: "alice, bob and carol exist on all production boxes"
+    type: command
+    hosts: [all]
+    cmd: "id alice && id bob && id carol"
+    expect: {rc: 0}
+    fail: "dana: at least one new hire is missing on at least one box. The loop runs per host — if only SOME hosts have them, a when: or hosts: is off; if some USERS are missing, check the list."
+  - id: teams-right
+    desc: "each human landed in their team group"
+    type: command
+    hosts: [all]
+    cmd: "id -nG alice | grep -qw backend && id -nG bob | grep -qw data && id -nG carol | grep -qw sre"
+    expect: {rc: 0}
+    fail: "dana: someone's in the wrong team group. carol in 'backend' would upset both carol and backend. item.team, not a hardcoded string."
+  - id: packages-everywhere
+    desc: "all four team tools installed fleet-wide"
+    type: command
+    hosts: [all]
+    cmd: "dpkg -l git jq sqlite3 ncdu | grep -c '^ii'"
+    expect: {rc: 0, stdout_regex: "^4$"}
+    fail: "dana: not all of git/jq/sqlite3/ncdu made it to every box. carol asked me to remind you that ncdu matters."
+  - id: single-user-task
+    desc: "one user task, not three pasted ones"
+    type: local_command
+    cmd: "grep -c 'ansible.builtin.user:' act3/team.yml"
+    expect: {rc: 0, stdout_regex: "^1$"}
+    fail: "dana: multiple user tasks in team.yml. That's a loop wearing a trenchcoat of copy-paste. ONE task, loop: over the variable."
+  - id: idempotent
+    desc: "team.yml re-runs clean"
+    type: playbook_idempotent
+    playbook: "act3/team.yml"
+    inventory: "inventory.yml"
+    fail: "dana: not changed=0 on re-run. Per-item idempotence: usually a user task missing append: yes, re-shuffling someone's groups every run."
+
+solution: |
+  Added to `group_vars/all.yml`:
+  ```yaml
+  nimbus_users:
+    - {name: alice, team: backend}
+    - {name: bob, team: data}
+    - {name: carol, team: sre}
+  nimbus_packages: [git, jq, sqlite3, ncdu]
+  ```
+
+  `~/nimbus/act3/team.yml`:
+  ```yaml
+  ---
+  - name: Teams, humans, and their tools
+    hosts: production
+    become: true
+    tasks:
+      - name: Team groups
+        ansible.builtin.group:
+          name: "{{ item }}"
+          state: present
+        loop: [backend, data, sre]
+
+      - name: Team humans
+        ansible.builtin.user:
+          name: "{{ item.name }}"
+          shell: /bin/bash
+          groups: "{{ item.team }}"
+          append: yes
+        loop: "{{ nimbus_users }}"
+
+      - name: Team tools (apt is list-aware — no loop)
+        ansible.builtin.apt:
+          name: "{{ nimbus_packages }}"
+          state: present
+          update_cache: yes
+  ```
+
+  **Commentary.** Note the deliberate asymmetry: `user` loops (the module
+  manages one account per call), `apt` takes the whole list (one apt
+  transaction — dramatically faster and one line simpler). Loops aren't
+  free; when a module speaks list natively, let it. And the real
+  deliverable is invisible: hiring employee #7 is now a one-line diff to a
+  YAML list that a non-ops person could safely write.
+
+debrief: |
+  > **carol (SRE, day 1):** I have a properly-permissioned account on every
+  > box, created by a loop over structured data. this is the first thing
+  > here that hasn't made me laugh.
+  >
+  > **dana:** that's the nicest thing carol has said all day. she's seen
+  > the monitoring, so, low bar. anyway — next up your nginx configs, which
+  > I believe carol described as "artisanal".
+
+  What you learned: loop / item, dict items, lists-as-variables, and when
+  NOT to loop (list-aware modules).
+
+autoplay:
+  files:
+    group_vars/all.yml: |
+      banner_text: "Nimbus Labs. Role: unassigned."
+      nimbus_users:
+        - {name: alice, team: backend}
+        - {name: bob, team: data}
+        - {name: carol, team: sre}
+      nimbus_packages: [git, jq, sqlite3, ncdu]
+    act3/team.yml: |
+      ---
+      - name: Teams, humans, and their tools
+        hosts: production
+        become: true
+        tasks:
+          - name: Team groups
+            ansible.builtin.group:
+              name: "{{ item }}"
+              state: present
+            loop: [backend, data, sre]
+
+          - name: Team humans
+            ansible.builtin.user:
+              name: "{{ item.name }}"
+              shell: /bin/bash
+              groups: "{{ item.team }}"
+              append: yes
+            loop: "{{ nimbus_users }}"
+
+          - name: Team tools (apt is list-aware — no loop)
+            ansible.builtin.apt:
+              name: "{{ nimbus_packages }}"
+              state: present
+              update_cache: yes
+  commands:
+    - "ansible-playbook -i inventory.yml act3/team.yml"

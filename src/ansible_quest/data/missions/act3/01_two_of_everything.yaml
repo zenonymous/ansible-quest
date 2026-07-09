@@ -1,0 +1,243 @@
+id: act3-01
+act: 3
+n: 1
+title: "Two of Everything"
+concept: "Variables: group_vars/, host_vars/, precedence; {{ templating }} in tasks"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — monday, 09:06
+  >
+  > **dana:** demo went great. TOO great. priya signed three customers and
+  > bought a second web server with the money. say hello to `web02`
+  > (port 2202 — add it to your inventories, web group, production).
+  >
+  > **marcus:** twins!!
+  >
+  > **dana:** which surfaces a problem: your motd copy task hardcodes its
+  > text. now I want the banner to say what each machine is FOR — web boxes
+  > announce they're web tier, the db announces db tier, and web02 gets a
+  > nickname because marcus already named it and I'm choosing my battles.
+  >
+  > **dana:** if I catch you writing three copies of one task, we're doing
+  > the interview again.
+
+  One playbook, one task, three different outcomes: that's **variables**.
+  Define them at the right scope: `group_vars/` for tiers, `host_vars/`
+  for the special case.
+
+explainer: |
+  **Variables** let one task produce per-host results. Reference them with
+  Jinja2 curly braces inside task arguments:
+
+  ```yaml
+  - name: Banner
+    ansible.builtin.copy:
+      content: "{{ banner_text }}\n"
+      dest: /etc/motd
+  ```
+
+  Where does `banner_text` come from? Ansible looks in *directories named
+  by convention*, next to your inventory:
+
+  ```
+  ~/nimbus/
+  ├── inventory.yml
+  ├── group_vars/
+  │   ├── all.yml        # vars for every host
+  │   ├── web.yml        # vars for the web group
+  │   └── db.yml
+  └── host_vars/
+      └── web02.yml      # vars for one specific host
+  ```
+
+  A file `group_vars/web.yml` containing `server_role: web tier` gives every
+  web host that variable. No plugins, no imports — the directory name IS the
+  binding.
+
+  **Precedence** (the part everyone eventually gets bitten by): when the
+  same variable is defined in several places, the *most specific* wins.
+  The slice of the (in)famous 22-level ladder you need:
+
+  ```
+  all < group < host < play vars < task vars < --extra-vars (always wins)
+  ```
+
+  So `host_vars/web02.yml` beats `group_vars/web.yml` beats
+  `group_vars/all.yml`. Design with it: defaults wide, exceptions narrow.
+
+  Debugging tool of the day:
+  ```bash
+  ansible web02 -i inventory.yml -m debug -a "var=banner_text"
+  ```
+  shows the final value a host would use, after all the layering.
+
+objectives:
+  - "Add web02 (port 2202) to `inventory.yml` under the `web` group"
+  - "Create `group_vars/all.yml` with `banner_text: \"Nimbus Labs. Role: unassigned.\"` — the safety net"
+  - "Create `group_vars/web.yml` and `group_vars/db.yml` overriding `banner_text` to exactly `Nimbus Labs. Role: web tier.` / `Nimbus Labs. Role: db tier.`"
+  - "Create `host_vars/web02.yml` overriding it to `Nimbus Labs. Role: web tier. (marcus calls me Jeff)`"
+  - "`~/nimbus/act3/banners.yml`: ONE copy task on `production` writing `{{ banner_text }}` to /etc/motd. Run it; each box gets its own banner"
+
+hints:
+  - "Directory names are exact: group_vars/ and host_vars/, siblings of inventory.yml. File name = group or host name + .yml. The playbook task is your act2 motd task with the literal string replaced by {{ banner_text }}."
+  - "Test the layering before touching servers: `ansible db01 -i inventory.yml -m debug -a 'var=banner_text'` should show the db string, web02 the Jeff string. If a host shows 'unassigned', your group file name doesn't match the group (or web02 didn't join web)."
+  - |
+    group_vars/web.yml is one line:
+    ```yaml
+    banner_text: "Nimbus Labs. Role: web tier."
+    ```
+    And the playbook task:
+    ```yaml
+    - name: Role-aware banner
+      ansible.builtin.copy:
+        content: "{{ banner_text }}\n"
+        dest: /etc/motd
+    ```
+
+checks:
+  - id: web02-in-inventory
+    desc: "web02 joined the web group in inventory.yml"
+    type: local_command
+    cmd: "ansible-inventory -i inventory.yml --graph web"
+    expect: {rc: 0, stdout_contains: ["web01", "web02"]}
+    fail: "dana: web02 isn't in the web group per ansible-inventory. It's plugged in, port 2202, feeling left out."
+  - id: groupvars-exist
+    desc: "group_vars/ carries the tier defaults (all, web, db)"
+    type: local_command
+    cmd: "test -f group_vars/all.yml && test -f group_vars/web.yml && test -f group_vars/db.yml"
+    expect: {rc: 0}
+    fail: "dana: I expect group_vars/all.yml, web.yml and db.yml. The convention is the feature — Ansible finds these by NAME."
+  - id: single-task
+    desc: "banners.yml contains exactly one copy task (no copy-paste hydra)"
+    type: local_command
+    cmd: "grep -c 'copy:' act3/banners.yml"
+    expect: {rc: 0, stdout_regex: "^1$"}
+    fail: "dana: I count multiple copy tasks in banners.yml. We talked about this. One task + variables, or we redo the interview."
+  - id: web-banner
+    desc: "web01 got the web tier banner"
+    type: file_contains
+    host: web01
+    path: /etc/motd
+    pattern: "^Nimbus Labs\\. Role: web tier\\.$"
+    fail: "dana: web01's motd isn't the web-tier banner. Is group_vars/web.yml spelled right, and did the play actually target production?"
+  - id: db-banner
+    desc: "db01 got the db tier banner"
+    type: file_contains
+    host: db01
+    path: /etc/motd
+    pattern: "Nimbus Labs\\. Role: db tier\\."
+    fail: "dana: db01's motd is wrong. `ansible db01 -i inventory.yml -m debug -a 'var=banner_text'` shows what value it WOULD use — start there."
+  - id: jeff-banner
+    desc: "web02 got its host-specific override (sigh, 'Jeff')"
+    type: file_contains
+    host: web02
+    path: /etc/motd
+    pattern: "marcus calls me Jeff"
+    fail: "dana: web02's banner lacks the Jeff clause, which means host_vars didn't out-rank group_vars. File must be host_vars/web02.yml — exact hostname, exact directory."
+  - id: idempotent
+    desc: "banners.yml re-runs clean"
+    type: playbook_idempotent
+    playbook: "act3/banners.yml"
+    inventory: "inventory.yml"
+    fail: "dana: second run should be changed=0 — templated content is still content, same rules as always."
+
+solution: |
+  Inventory addition (under `web.hosts`):
+  ```yaml
+  web02:
+    ansible_host: 127.0.0.1
+    ansible_port: 2202
+  ```
+
+  The variable files:
+  ```yaml
+  # group_vars/all.yml
+  banner_text: "Nimbus Labs. Role: unassigned."
+  # group_vars/web.yml
+  banner_text: "Nimbus Labs. Role: web tier."
+  # group_vars/db.yml
+  banner_text: "Nimbus Labs. Role: db tier."
+  # host_vars/web02.yml
+  banner_text: "Nimbus Labs. Role: web tier. (marcus calls me Jeff)"
+  ```
+
+  `~/nimbus/act3/banners.yml`:
+  ```yaml
+  ---
+  - name: Role-aware banners
+    hosts: production
+    become: true
+    tasks:
+      - name: Banner reflects the machine's role
+        ansible.builtin.copy:
+          content: "{{ banner_text }}\n"
+          dest: /etc/motd
+  ```
+
+  **Commentary.** Count what happened: 4 tiny data files, 1 task, N hosts.
+  When web03 arrives it inherits the web banner by *joining a group* — zero
+  playbook edits. That inversion (playbooks describe the general case, data
+  describes the specifics) is the heart of scaling Ansible. The precedence
+  ladder isn't trivia; it's the API between "what's normal" and "what's
+  special", and you just used three rungs of it deliberately.
+
+debrief: |
+  > **marcus:** logged into Jeff and Jeff KNOWS HE'S JEFF. best infra day
+  > of my life.
+  >
+  > **dana:** the banner playbook has one task. ONE. Gerald's version of
+  > per-server config was a 400-line script with a case statement per
+  > hostname INSIDE it. we've evolved past case statements. mostly.
+
+  What you learned: group_vars/host_vars by naming convention, {{ jinja }}
+  in task args, and precedence: specific beats general.
+
+autoplay:
+  files:
+    inventory.yml: |
+      all:
+        children:
+          production:
+            children:
+              web:
+                hosts:
+                  web01:
+                    ansible_host: 127.0.0.1
+                    ansible_port: 2201
+                  web02:
+                    ansible_host: 127.0.0.1
+                    ansible_port: 2202
+              db:
+                hosts:
+                  db01:
+                    ansible_host: 127.0.0.1
+                    ansible_port: 2211
+          legacy:
+            hosts:
+              legacy-mail:
+                ansible_host: 127.0.0.1
+                ansible_port: 2231
+        vars:
+          ansible_user: deploy
+          ansible_ssh_private_key_file: ~/.ansible-quest/keys/id_ed25519
+    group_vars/all.yml: |
+      banner_text: "Nimbus Labs. Role: unassigned."
+    group_vars/web.yml: |
+      banner_text: "Nimbus Labs. Role: web tier."
+    group_vars/db.yml: |
+      banner_text: "Nimbus Labs. Role: db tier."
+    host_vars/web02.yml: |
+      banner_text: "Nimbus Labs. Role: web tier. (marcus calls me Jeff)"
+    act3/banners.yml: |
+      ---
+      - name: Role-aware banners
+        hosts: production
+        become: true
+        tasks:
+          - name: Banner reflects the machine's role
+            ansible.builtin.copy:
+              content: "{{ banner_text }}\n"
+              dest: /etc/motd
+  commands:
+    - "ansible-playbook -i inventory.yml act3/banners.yml"

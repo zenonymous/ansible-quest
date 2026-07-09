@@ -1,0 +1,204 @@
+id: act2-02
+act: 2
+n: 2
+title: "Rinse, Repeat"
+concept: "Idempotence as a discipline; copy/file modules in playbooks; why shell is the last resort"
+hosts: [web01, db01]
+
+workspace_files:
+  legacy/maintenance.sh: |
+    #!/bin/bash
+    # gerald's maintenance page deployer. RUN ONLY ONCE!!! (see incident 34)
+    ssh $1 "sudo mkdir /var/www/html/maint"
+    ssh $1 "sudo chmod 755 /var/www/html/maint"
+    echo "making page..."
+    ssh $1 "echo '<h1>Down for maintenance</h1>' | sudo tee -a /var/www/html/maint/index.html"
+    ssh $1 "echo '<p>back soon - nimbus ops</p>' | sudo tee -a /var/www/html/maint/index.html"
+    echo "done. DO NOT RUN AGAIN (the page doubles)"
+
+briefing: |
+  > **#ops-fires** — 11:12
+  >
+  > **marcus:** found another Gerald script! `maintenance.sh`! it has a
+  > warning in caps AND a reference to "incident 34"
+  >
+  > **dana:** incident 34 was when the maintenance page contained the phrase
+  > "back soon" 512 times because someone ran the script during the outage
+  > it was announcing. the page was 4MB. it took longer to load than the
+  > outage lasted.
+  >
+  > **dana:** new hire — I put the script in `~/nimbus/legacy/`. replace it
+  > with a playbook that CANNOT double the page. I want to watch you run it
+  > five times in a row like a nervous tic. that's the acceptance test.
+
+  Rewrite `legacy/maintenance.sh` as `~/nimbus/act2/maintenance.yml`,
+  targeting the `web` group. Same result, but **idempotent** — because it
+  describes state instead of appending to it.
+
+explainer: |
+  **Idempotence** — the property that made yesterday's `changed=0` possible —
+  is worth naming precisely: *running it N times leaves the system in the
+  same state as running it once.* Gerald's script fails this in two ways:
+
+  - `mkdir` without `-p` **errors** on the second run (dir exists);
+  - `tee -a` **appends** on every run (hello, incident 34).
+
+  Shell commands describe *actions*; run an action twice, get its effect
+  twice. Modules describe *state*; state doesn't accumulate. The rewrite
+  recipe, action → state:
+
+  | Gerald did | You declare |
+  |---|---|
+  | `mkdir` + `chmod` | `file: path=… state=directory mode=…` |
+  | `echo … \| tee -a file` | `copy: content=… dest=…` (the WHOLE content) |
+
+  The `copy` module with the *full* page content is the key move: it doesn't
+  add lines, it asserts "this file has exactly these bytes". Different bytes
+  → rewrite (changed). Same bytes → nothing (ok). 512 copies of "back soon"
+  → structurally impossible.
+
+  Multi-line content in YAML uses the block scalar you've seen in inventory
+  files:
+  ```yaml
+  content: |
+    <h1>Down for maintenance</h1>
+    <p>back soon - nimbus ops</p>
+  ```
+
+  When you truly must run a raw command in a playbook, the escape hatch has
+  guardrails: `ansible.builtin.command` with a `creates:` argument ("skip if
+  this path exists") — you'll use that eventually. Today, no shell at all.
+
+objectives:
+  - "Write `~/nimbus/act2/maintenance.yml` (play on `web`, become) replacing the script: dir `/var/www/html/maint` mode 0755, and `index.html` inside it with the same two HTML lines"
+  - "No `shell` or `command` tasks — `file` and `copy` only"
+  - "Run it five times. The recap must say `changed=0` from the second run on — incident 34 is now impossible"
+  - "Check the page: `curl http://127.0.0.1:8081/maint/` (web01's published port) — one heading, one paragraph, no matter how many runs"
+
+hints:
+  - "Two tasks: a `file` task for the directory (state: directory, mode: '0755') and a `copy` task with `content: |` holding both HTML lines, dest ending in /index.html."
+  - "If your second run shows the copy task 'changed', your content isn't stable — usually a stray trailing space or a missing newline being re-normalized. The content block should be exactly two lines."
+  - |
+    The copy task, whole:
+    ```yaml
+    - name: Maintenance page (whole content, not appended)
+      ansible.builtin.copy:
+        content: |
+          <h1>Down for maintenance</h1>
+          <p>back soon - nimbus ops</p>
+        dest: /var/www/html/maint/index.html
+    ```
+    The directory task precedes it.
+
+checks:
+  - id: playbook-exists
+    desc: "act2/maintenance.yml exists"
+    type: local_file_exists
+    path: "act2/maintenance.yml"
+    fail: "dana: no act2/maintenance.yml yet. The shredder is warmed up for maintenance.sh but I need the replacement first."
+  - id: no-shell-tasks
+    desc: "the playbook uses state modules, not shell/command"
+    type: local_command
+    cmd: "grep -E 'ansible.builtin.(shell|command)|^\\s+(shell|command):' act2/maintenance.yml; test $? -eq 1"
+    expect: {rc: 0}
+    fail: "dana: I see shell/command tasks in maintenance.yml. That's Gerald's script wearing a YAML costume. file + copy modules — describe the state, don't perform the ritual."
+  - id: maint-dir
+    desc: "maintenance dir exists on web01, mode 0755"
+    type: file_stat
+    host: web01
+    path: /var/www/html/maint
+    mode: "755"
+    fail: "dana: /var/www/html/maint missing or wrong mode on web01. file module, state: directory, mode: '0755' — quote the mode, YAML eats leading zeros."
+  - id: page-content-once
+    desc: "the page contains the heading exactly once (take THAT, incident 34)"
+    type: command
+    host: web01
+    cmd: "grep -c 'Down for maintenance' /var/www/html/maint/index.html"
+    expect: {rc: 0, stdout_regex: "^1$"}
+    fail: "dana: the heading appears zero times or MORE THAN ONCE in index.html. If it's more than once you have reinvented incident 34 and I need to sit down."
+  - id: page-served
+    desc: "nginx serves the maintenance page"
+    type: http
+    host: web01
+    url: "http://127.0.0.1/maint/"
+    status: 200
+    contains: "back soon"
+    fail: "dana: /maint/ isn't serving. Is nginx still up (act2/webserver.yml is rerunnable, hint hint) and did the page land under /var/www/html?"
+  - id: idempotent
+    desc: "five runs, one state: second run reports changed=0"
+    type: playbook_idempotent
+    playbook: "act2/maintenance.yml"
+    inventory: "inventory.ini"
+    fail: "dana: second run still says 'changed'. Whatever task that is, it's performing an action instead of asserting a state. Find it in the recap, read what it says it changed."
+
+solution: |
+  `~/nimbus/act2/maintenance.yml`:
+  ```yaml
+  ---
+  - name: Maintenance page (incident-34-proof)
+    hosts: web
+    become: true
+    tasks:
+      - name: Maintenance directory
+        ansible.builtin.file:
+          path: /var/www/html/maint
+          state: directory
+          mode: "0755"
+
+      - name: Maintenance page — whole content, never appended
+        ansible.builtin.copy:
+          content: |
+            <h1>Down for maintenance</h1>
+            <p>back soon - nimbus ops</p>
+          dest: /var/www/html/maint/index.html
+  ```
+
+  ```bash
+  for i in 1 2 3 4 5; do ansible-playbook -i inventory.ini act2/maintenance.yml; done
+  # run 1: changed=2   runs 2-5: changed=0
+  curl -s http://127.0.0.1:8081/maint/   # exactly one heading
+  ```
+
+  **Commentary.** The deep difference between the script and the playbook:
+  the script encodes *how to get there from a known starting point* ("no dir
+  yet, empty page"); the playbook encodes *where 'there' is*, from ANY
+  starting point — fresh box, half-configured box, box someone hand-edited
+  on a Thursday. That's why "RUN ONLY ONCE!!!" notes don't exist in Ansible
+  culture. If your automation is dangerous to re-run, it isn't automation
+  yet; it's a loaded weapon with a sticky note.
+
+debrief: |
+  > **dana:** I watched the recap say changed=0 four times in a row and felt
+  > something I can only describe as *inner peace*.
+  >
+  > **marcus:** I ran it a 6th time from my machine to see if it doubles. it
+  > didn't. I'm weirdly disappointed?
+  >
+  > **dana:** that feeling is called trust, marcus. it's new here.
+
+  What you learned: idempotence = describe state, never actions that
+  accumulate. `copy content=` asserts whole files. "RUN ONLY ONCE" is a bug.
+
+autoplay:
+  files:
+    act2/maintenance.yml: |
+      ---
+      - name: Maintenance page (incident-34-proof)
+        hosts: web
+        become: true
+        tasks:
+          - name: Maintenance directory
+            ansible.builtin.file:
+              path: /var/www/html/maint
+              state: directory
+              mode: "0755"
+
+          - name: Maintenance page — whole content, never appended
+            ansible.builtin.copy:
+              content: |
+                <h1>Down for maintenance</h1>
+                <p>back soon - nimbus ops</p>
+              dest: /var/www/html/maint/index.html
+  commands:
+    - "ansible-playbook -i inventory.ini act2/webserver.yml"
+    - "ansible-playbook -i inventory.ini act2/maintenance.yml"

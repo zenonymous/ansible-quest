@@ -1,0 +1,34 @@
+# Nimbus Labs "server": Ubuntu 24.04 with systemd as PID 1, sshd, sudo and
+# Python — so it behaves like a real machine to Ansible (service module,
+# systemd units, apt, the works).
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        systemd systemd-sysv dbus \
+        openssh-server sudo \
+        python3 python3-apt \
+        curl ca-certificates \
+        iproute2 less vim-tiny cron \
+    && rm -rf /var/lib/apt/lists/*
+
+# The managed user every mission connects as.
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && useradd -m -s /bin/bash -u 1000 deploy \
+    && echo 'deploy ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/deploy \
+    && chmod 440 /etc/sudoers.d/deploy
+
+# sshd: key-only auth for deploy (the quest key is injected at container start).
+RUN mkdir -p /run/sshd \
+    && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config \
+    && systemctl enable ssh
+
+# Trim systemd for container life: no getty spam, no timers we don't need.
+RUN systemctl mask systemd-udevd.service systemd-udevd-kernel.socket \
+        systemd-udevd-control.socket systemd-modules-load.service \
+        getty.target console-getty.service \
+    && systemctl disable apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/lib/systemd/systemd"]

@@ -1,0 +1,191 @@
+id: act1-02
+act: 1
+n: 2
+title: "The Address Book"
+concept: "Inventory (INI format), groups, connection variables, ansible.cfg"
+hosts: [web01, db01, legacy-mail]
+
+briefing: |
+  > **#ops-fires** — 09:14
+  >
+  > **dana:** as promised: the complete Nimbus Labs production estate.
+  > `web01` (the website), `db01` (the database), and `legacy-mail`.
+  >
+  > **you:** what does legacy-mail do?
+  >
+  > **dana:** nobody knows. it predates everyone including the company.
+  > it has 340 days of uptime and we are all *very* respectful of it.
+  > DO NOT reboot it. add it to the inventory anyway — we manage what we fear.
+  >
+  > **dana:** anyway — Gerald kept the server list in his head. I want it in a
+  > **file**, in **git-able plain text**, in your workspace, by lunch.
+
+  Build the company's first real inventory: `inventory.ini` in `~/nimbus/`,
+  with proper groups, and prove it works by pinging the entire fleet with
+  one command. Also set up a project `ansible.cfg` so you stop fighting
+  host-key prompts every time the fleet gets rebuilt.
+
+explainer: |
+  **Inventory** is Ansible's address book: which hosts exist, how to reach
+  them, and how they group together. The INI format looks like this:
+
+  ```ini
+  [web]                         ; a GROUP named 'web'
+  web01 ansible_host=127.0.0.1 ansible_port=2201
+
+  [db]
+  db01  ansible_host=127.0.0.1 ansible_port=2211
+
+  [all:vars]                    ; variables applied to every host
+  ansible_user=deploy
+  ```
+
+  The name on the left (`web01`) is what *you* call the host; the
+  `ansible_*` **connection variables** say how to actually reach it.
+  The ones you need today:
+
+  | variable | meaning |
+  |---|---|
+  | `ansible_host` | real address to connect to |
+  | `ansible_port` | SSH port |
+  | `ansible_user` | SSH login user |
+  | `ansible_ssh_private_key_file` | the key to authenticate with |
+
+  Groups let you target slices of the fleet: `ansible web -m ping` hits only
+  web servers; `all` is the built-in everything group.
+
+  **ansible.cfg** is per-project configuration. Ansible reads `./ansible.cfg`
+  from the directory you run it in. Ours needs one setting today — our fleet
+  containers are rebuilt all the time, so their host keys change:
+
+  ```ini
+  [defaults]
+  host_key_checking = False
+  ```
+
+  (Real production? Leave host key checking ON and manage known_hosts.
+  Lab fleets and cattle? This is standard.)
+
+  Useful inspection command: `ansible-inventory -i inventory.ini --graph`
+  shows the group tree Ansible actually parsed — trust it over your eyeballs.
+
+objectives:
+  - "Create `~/nimbus/ansible.cfg` with `host_key_checking = False` under `[defaults]`"
+  - "Create `~/nimbus/inventory.ini` with groups `web` (web01), `db` (db01) and `legacy` (legacy-mail) — ports are in `quest env`"
+  - "Set `ansible_user` and `ansible_ssh_private_key_file` once for everyone (not per host)"
+  - "From `~/nimbus/`, make `ansible all -i inventory.ini -m ping` come back green for all three hosts"
+
+hints:
+  - "Run `quest env` for every host's port. All hosts share `ansible_host=127.0.0.1`, and user/key are identical everywhere — that's what an `[all:vars]` section is for."
+  - "Check your parse with `ansible-inventory -i inventory.ini --graph`. If legacy-mail shows up under 'ungrouped', your `[legacy]` section header is missing or misspelled. And make sure you run ansible from inside ~/nimbus so ansible.cfg is picked up."
+  - |
+    Skeleton — fill in the two missing hosts by the same pattern:
+    ```ini
+    [web]
+    web01 ansible_host=127.0.0.1 ansible_port=2201
+
+    [db]
+    # ...
+
+    [legacy]
+    # ... (port 2231)
+
+    [all:vars]
+    ansible_user=deploy
+    ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+    ```
+
+checks:
+  - id: cfg-exists
+    desc: "ansible.cfg exists with host_key_checking disabled"
+    type: local_file_contains
+    path: "ansible.cfg"
+    pattern: "(?i)host_key_checking\\s*=\\s*False"
+    fail: "dana: no ansible.cfg with host_key_checking=False in ~/nimbus. Without it, every fleet rebuild will make SSH scream about changed host keys."
+  - id: inventory-exists
+    desc: "inventory.ini exists in the workspace"
+    type: local_file_exists
+    path: "inventory.ini"
+    fail: "dana: I said a FILE, in your workspace, called inventory.ini. Gerald's brain is not a storage backend and neither is yours."
+  - id: groups-defined
+    desc: "groups web, db and legacy are parsed by ansible-inventory"
+    type: local_command
+    cmd: "ansible-inventory -i inventory.ini --list"
+    expect:
+      rc: 0
+      stdout_contains: ['"web"', '"db"', '"legacy"', "web01", "db01", "legacy-mail"]
+    fail: "dana: ansible-inventory doesn't see the groups web/db/legacy with the right members. Run `ansible-inventory -i inventory.ini --graph` and compare against the objectives."
+  - id: fleet-pings
+    desc: "ansible pings every host in the fleet through your inventory"
+    type: ansible_ping
+    inventory: "inventory.ini"
+    pattern: all
+    fail: "dana: `ansible all -i inventory.ini -m ping` is not green for all three. The error tells you which host and why — wrong port and wrong key path are the classics."
+
+solution: |
+  `~/nimbus/ansible.cfg`:
+  ```ini
+  [defaults]
+  host_key_checking = False
+  ```
+
+  `~/nimbus/inventory.ini`:
+  ```ini
+  [web]
+  web01 ansible_host=127.0.0.1 ansible_port=2201
+
+  [db]
+  db01 ansible_host=127.0.0.1 ansible_port=2211
+
+  [legacy]
+  legacy-mail ansible_host=127.0.0.1 ansible_port=2231
+
+  [all:vars]
+  ansible_user=deploy
+  ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+  ```
+
+  Verify:
+  ```bash
+  cd ~/nimbus
+  ansible-inventory -i inventory.ini --graph   # see the parsed group tree
+  ansible all -i inventory.ini -m ping         # web01, db01, legacy-mail => pong
+  ansible web -i inventory.ini -m ping         # just the web group
+  ```
+
+  **Commentary.** Putting `ansible_user` and the key in `[all:vars]` instead
+  of on each host line is the first taste of a theme that runs through all of
+  Ansible: *say things once, at the widest scope that's true.* When the fleet
+  is 50 hosts, per-host repetition is 50 bugs waiting.
+
+debrief: |
+  > **dana:** `ansible all -m ping` green across the board. that one command
+  > just replaced Gerald's entire onboarding process.
+  >
+  > **marcus:** wait, legacy-mail answered? it's ALIVE alive?
+  >
+  > **dana:** it's inventory now. it's *managed*. baby steps.
+
+  What you learned: inventory = named hosts + groups + connection vars.
+  Groups are how you'll target everything from now on: `all`, `web`, `db`.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      host_key_checking = False
+    inventory.ini: |
+      [web]
+      web01 ansible_host=127.0.0.1 ansible_port=2201
+
+      [db]
+      db01 ansible_host=127.0.0.1 ansible_port=2211
+
+      [legacy]
+      legacy-mail ansible_host=127.0.0.1 ansible_port=2231
+
+      [all:vars]
+      ansible_user=deploy
+      ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+  commands:
+    - "ansible all -i inventory.ini -m ping"

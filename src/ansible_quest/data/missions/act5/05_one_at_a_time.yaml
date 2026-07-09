@@ -1,0 +1,278 @@
+id: act5-05
+act: 5
+n: 5
+title: "One at a Time"
+concept: "serial — rolling updates; pre_tasks/post_tasks; health gates"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 15:20
+  >
+  > **priya:** big customer goes live on us tomorrow. they asked how we
+  > deploy updates "without downtime" and I said "one server at a time,
+  > obviously" in my confident voice. make my voice retroactively honest?
+  >
+  > **dana:** here's the drill, industry standard: take ONE web box,
+  > log that its update started (on lb01 — the lb is our witness), update
+  > it, health-check it, log completion, and only THEN touch the next box.
+  > if a health check fails, everything STOPS — two of three boxes serving
+  > beats zero of three.
+  >
+  > **carol:** and I audit the lb log afterwards. if I see two updates
+  > overlapping in time, the whole thing was theater and we start over.
+
+  Release "v2" of the web content with **`serial: 1`** — plus pre/post
+  hooks and a health gate. The rollout log on lb01 is your proof.
+
+explainer: |
+  **The problem with default execution:** a play runs each task across ALL
+  hosts before moving on. Fine for config; catastrophic for updates — every
+  web box restarts in the same breath and your uptime graph gets a scar.
+
+  **`serial`** re-batches the play: complete the ENTIRE play for N hosts,
+  then the next N:
+
+  ```yaml
+  - name: Rolling release
+    hosts: web
+    become: true
+    serial: 1        # one box start-to-finish at a time
+  ```
+
+  (`serial: 2`, `serial: "25%"`, even ramps like `[1, "50%", "100%"]` for
+  canary-then-flood. Related: `max_fail_percentage` to abort a batch-based
+  rollout early. Today: 1.)
+
+  **Play structure for rollouts** — three sections you haven't needed
+  until now:
+
+  ```yaml
+  pre_tasks:    # before roles/tasks: announce, drain from the pool
+  tasks:        # the actual update
+  post_tasks:   # health check, re-add to pool, announce completion
+  ```
+
+  Combine with yesterday's delegation and the shape appears:
+
+  ```yaml
+  pre_tasks:
+    - name: Log start on the witness
+      ansible.builtin.shell: 'echo "START {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+      delegate_to: lb01
+  post_tasks:
+    - name: Health gate — abort the line if I'm not serving
+      ansible.builtin.uri:
+        url: "http://127.0.0.1/"
+        status_code: 200
+    - name: Log completion
+      ansible.builtin.shell: 'echo "END {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+      delegate_to: lb01
+  ```
+
+  Two honest notes: (1) yes, `shell` with `>>` — an append-only *event log*
+  is one of the rare legitimately non-idempotent things; a rollout that
+  happened twice SHOULD log twice. Deliberate rule-breaking, documented.
+  (2) the `uri` module makes HTTP requests from the target — a failing
+  status fails the task, which with serial means the line HALTS: hosts
+  after the sick one never start. That's the two-of-three property dana
+  wants.
+
+objectives:
+  - "`group_vars/web.yml` gains `app_release: \"v2\"`; the release lands as `/var/www/html/release.txt` containing that value (this is our stand-in artifact — the real app arrives in Act 6)"
+  - "`~/nimbus/act5/rollout.yml`: hosts web, `serial: 1`, pre_task logs `START <host> <epoch>` and post_tasks health-gate (uri, expect 200) then log `END <host> <epoch>` — both logs appended to `/var/log/nimbus/rollout.log` ON lb01 (create the dir/file run_once in pre_tasks)"
+  - "Run it. All three web boxes on v2, and lb01's log reads START/END, START/END, START/END — never two hosts interleaved (carol WILL parse it)"
+  - "nginx must be serving before the health gate can mean anything — keep the web role/tasks converged (site.yml runs fine on the fresh fleet first)"
+
+hints:
+  - "Play skeleton: hosts: web / serial: 1 / become / pre_tasks (run_once dir+file setup on lb01, then the START append) / tasks (copy release.txt from the var) / post_tasks (uri health check, then END append). Run site.yml once first so nginx exists on the fresh fleet."
+  - "If carol's audit fails with interleaving, serial: didn't land (it's a PLAY keyword, sibling of hosts:, not a task keyword). If the health gate never fails but also never passes — uri hits the TARGET box's port 80 (127.0.0.1 from the box itself), which needs nginx up there."
+  - |
+    The witness-log tasks, exactly:
+    ```yaml
+    pre_tasks:
+      - name: Witness log exists
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+        delegate_to: lb01
+        run_once: true
+
+      - name: Announce start
+        ansible.builtin.shell: 'echo "START {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+        delegate_to: lb01
+    ```
+    (END mirrors START, in post_tasks, AFTER the uri health gate.)
+
+checks:
+  - id: serial-declared
+    desc: "the play rolls one at a time (serial: 1)"
+    type: local_command
+    cmd: "grep -Eq '^\\s*serial:\\s*1\\s*$' act5/rollout.yml"
+    expect: {rc: 0}
+    fail: "carol: no serial: 1 in the play. Without it this is a synchronized swan dive, not a rolling update."
+  - id: v2-everywhere
+    desc: "all three web boxes serve release v2"
+    type: file_contains
+    hosts: [web01, web02, web03]
+    path: /var/www/html/release.txt
+    pattern: "v2"
+    fail: "dana: a web box isn't on v2 — if the rollout STOPPED partway, read which host's health gate failed; that's the system working, fix the box and re-run."
+  - id: health-gated
+    desc: "a health gate stands between update and completion"
+    type: local_command
+    cmd: "grep -q 'uri:' act5/rollout.yml && grep -q 'post_tasks:' act5/rollout.yml"
+    expect: {rc: 0}
+    fail: "carol: I don't see a uri health check in post_tasks. Logging END without CHECKING is writing fiction to the witness log."
+  - id: witness-log-audit
+    desc: "carol's audit: START/END pairs never interleave across hosts"
+    type: command
+    host: lb01
+    cmd: |
+      python3 - <<'PYEOF'
+      import sys
+      open_host = None
+      pairs = 0
+      for line in open('/var/log/nimbus/rollout.log'):
+          parts = line.split()
+          if len(parts) < 2 or parts[0] not in ('START', 'END'):
+              continue
+          kind, host = parts[0], parts[1]
+          if kind == 'START':
+              if open_host is not None:
+                  print(f"INTERLEAVED: {host} started while {open_host} still open")
+                  sys.exit(1)
+              open_host = host
+          else:
+              if open_host != host:
+                  print(f"BAD PAIR: END {host} while open={open_host}")
+                  sys.exit(1)
+              open_host = None
+              pairs += 1
+      if open_host is not None:
+          print(f"UNFINISHED: {open_host} has START without END")
+          sys.exit(1)
+      if pairs < 3:
+          print(f"only {pairs} completed updates logged, expected >=3")
+          sys.exit(1)
+      print("AUDIT CLEAN:", pairs, "sequential updates")
+      PYEOF
+    expect: {rc: 0, stdout_contains: "AUDIT CLEAN"}
+    fail: "carol: the witness log fails my audit (details above in 'observed'). Interleaving = no serial. Unfinished pairs = END before the health gate, or a run you interrupted — reset and roll again."
+
+solution: |
+  `group_vars/web.yml` gains:
+  ```yaml
+  app_release: "v2"
+  ```
+
+  `~/nimbus/act5/rollout.yml`:
+  ```yaml
+  ---
+  - name: Rolling release, one box at a time
+    hosts: web
+    become: true
+    serial: 1
+    pre_tasks:
+      - name: Witness log directory
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+        delegate_to: lb01
+        run_once: true
+
+      - name: Announce start
+        ansible.builtin.shell: 'echo "START {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+        delegate_to: lb01
+
+    tasks:
+      - name: Ship the release artifact
+        ansible.builtin.copy:
+          content: "{{ app_release }}\n"
+          dest: /var/www/html/release.txt
+
+    post_tasks:
+      - name: Health gate — stop the line if unhealthy
+        ansible.builtin.uri:
+          url: "http://127.0.0.1/"
+          status_code: 200
+
+      - name: Announce completion
+        ansible.builtin.shell: 'echo "END {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+        delegate_to: lb01
+  ```
+
+  ```bash
+  ansible-playbook site.yml          # fresh fleet: web tier up first
+  ansible-playbook act5/rollout.yml  # watch the play repeat per host
+  ```
+
+  **Commentary.** Watch the output shape change: with serial, the whole
+  play banner repeats per host — web01's END logs before web02's START
+  exists. The health gate converts "hope it worked" into a *circuit
+  breaker*: a 500 on web02 strands web03 safely on v1, and the log shows
+  exactly where the line stopped. What we faked today: actually draining
+  traffic before touching a box (the real lb config lands in Act 6's
+  capstone, where the drain becomes real). The choreography, though —
+  announce, change, verify, announce — is the industry's load-bearing
+  dance and you now know the steps.
+
+debrief: |
+  > **carol:** AUDIT CLEAN: 3 sequential updates. I tried to catch you —
+  > I diffed the epochs, web02 started 4 seconds after web01 ended.
+  > sequential as promised. noted in the customer file.
+  >
+  > **priya:** MY VOICE WAS HONEST ALL ALONG
+  >
+  > **dana:** that's act 5. secrets encrypted, fleet self-aware, updates
+  > that roll. next week is the last one: what happens when things BREAK —
+  > because they will — and proving they won't, before prod finds out.
+  > it's called act 6, and it starts with me sabotaging one of your boxes.
+
+  What you learned: serial batching, pre/post_tasks, health gates as
+  circuit breakers, and append-only event logs as deliberate
+  non-idempotence. **Act 5 complete.**
+
+autoplay:
+  files:
+    group_vars/web.yml: |
+      banner_text: "Nimbus Labs. Role: web tier."
+      app_release: "v2"
+    act5/rollout.yml: |
+      ---
+      - name: Rolling release, one box at a time
+        hosts: web
+        become: true
+        serial: 1
+        pre_tasks:
+          - name: Witness log directory
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+            delegate_to: lb01
+            run_once: true
+
+          - name: Announce start
+            ansible.builtin.shell: 'echo "START {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+            delegate_to: lb01
+
+        tasks:
+          - name: Ship the release artifact
+            ansible.builtin.copy:
+              content: "{{ app_release }}\n"
+              dest: /var/www/html/release.txt
+
+        post_tasks:
+          - name: Health gate — stop the line if unhealthy
+            ansible.builtin.uri:
+              url: "http://127.0.0.1/"
+              status_code: 200
+
+          - name: Announce completion
+            ansible.builtin.shell: 'echo "END {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+            delegate_to: lb01
+  commands:
+    - "ansible-playbook site.yml"
+    - "ansible-playbook act5/rollout.yml"

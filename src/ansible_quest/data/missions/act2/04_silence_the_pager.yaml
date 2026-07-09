@@ -1,0 +1,203 @@
+id: act2-04
+act: 2
+n: 4
+title: "Silence the Pager"
+concept: "lineinfile — surgical edits to existing config; restarting services from playbooks"
+hosts: [web01, db01]
+
+setup:
+  - host: web01
+    cmd: "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && systemctl restart ssh"
+  - host: db01
+    cmd: "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && systemctl restart ssh"
+
+briefing: |
+  > **#ops-fires** — 16:47
+  >
+  > **dana:** security scan came back. reading it in order of ascending
+  > horror: our SSH allows root login (`PermitRootLogin yes` — a Gerald
+  > special, "for emergencies"), and unlimited auth retries. some botnet in
+  > has been patiently trying root passwords on web01 for six days.
+  >
+  > **priya:** is that bad
+  >
+  > **dana:** it's not GOOD, priya.
+  >
+  > **dana:** new hire: harden sshd on both boxes. `PermitRootLogin no`,
+  > `MaxAuthTries 3`. and here's the catch — you can't just overwrite
+  > `sshd_config` with copy: that file has dozens of settings we don't
+  > manage and a distro's worth of defaults we shouldn't flatten. edit the
+  > LINES. surgically.
+
+  New tool: **`lineinfile`**. And a new wrinkle: config changes do nothing
+  until the service reloads — deal with that honestly.
+
+explainer: |
+  **`lineinfile`** manages *individual lines* inside files you don't fully
+  own — the surgical option when `copy` (whole file) is too blunt:
+
+  ```yaml
+  - name: Root login off
+    ansible.builtin.lineinfile:
+      path: /etc/ssh/sshd_config
+      regexp: '^#?PermitRootLogin'   # find the line (commented or not)…
+      line: 'PermitRootLogin no'     # …and make it exactly this
+  ```
+
+  How to think about it: `regexp` locates, `line` declares. If a matching
+  line exists it's rewritten; if not, `line` is appended. Idempotent, like
+  everything respectable: when the line already reads right, nothing
+  changes. Classic trap: a `regexp` that doesn't match the *result* line —
+  then every run appends another copy. Anchor with `^` and make sure the
+  regexp also matches your own `line`.
+
+  **The restart problem.** sshd reads its config at startup; your edit is
+  inert until a restart. So add:
+
+  ```yaml
+  - name: Restart ssh
+    ansible.builtin.service:
+      name: ssh
+      state: restarted
+  ```
+
+  …and notice the smell: `state: restarted` is an *action*, not a state —
+  it restarts EVERY run, so this playbook will never re-run with changed=0.
+  Sit with that discomfort. It's honest for today ("config changed, bounce
+  the service"), and it's exactly the itch that **handlers** scratch in the
+  next act — restart *only when something actually changed*. Today's check
+  won't demand idempotence. Today only.
+
+  Verify like an auditor: `sshd -T` prints the *effective* running config —
+  what the daemon actually enforces, not what the file says.
+
+objectives:
+  - "`~/nimbus/act2/harden.yml` against `production`: `PermitRootLogin no` and `MaxAuthTries 3` in `/etc/ssh/sshd_config`, via `lineinfile` (one task per setting)"
+  - "Restart ssh in the same playbook so the settings take effect"
+  - "Prove it with an ad-hoc: `sshd -T` on both boxes shows `permitrootlogin no` and `maxauthtries 3`"
+  - "Bonus thought (no check): why did your own connection survive the restart mid-playbook?"
+
+hints:
+  - "Two lineinfile tasks against /etc/ssh/sshd_config: regexp '^#?PermitRootLogin' with line 'PermitRootLogin no', same pattern for '^#?MaxAuthTries'. Then a service task, state: restarted. Play needs become — sshd_config is root's."
+  - "Verify with: ansible production -i inventory.yml -m command -a 'sshd -T' --become | grep -Ei 'permitrootlogin|maxauthtries'. If the file changed but sshd -T disagrees, your restart task didn't run (or targets 'sshd' — on Ubuntu the unit is 'ssh')."
+  - |
+    One of the two edits, complete:
+    ```yaml
+    - name: No root login over SSH
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+    ```
+    Follow with the MaxAuthTries twin and a service restart task.
+
+checks:
+  - id: playbook-exists
+    desc: "act2/harden.yml exists"
+    type: local_file_exists
+    path: "act2/harden.yml"
+    fail: "dana: no act2/harden.yml. The botnet remains patient. More patient than me."
+  - id: uses-lineinfile
+    desc: "the fix is surgical (lineinfile), not a config flatten"
+    type: local_command
+    cmd: "grep -q lineinfile act2/harden.yml"
+    expect: {rc: 0}
+    fail: "dana: harden.yml doesn't use lineinfile. If you copy'd a whole sshd_config over the distro's, we now own every default forever — that's a mortgage, not a fix."
+  - id: rootlogin-effective
+    desc: "sshd effectively enforces PermitRootLogin no (both boxes)"
+    type: command
+    hosts: [web01, db01]
+    cmd: "sshd -T | grep -i '^permitrootlogin'"
+    expect: {rc: 0, stdout_contains: "no"}
+    fail: "dana: sshd -T still reports permitrootlogin yes on a box. Either the line didn't change (check your regexp anchors) or sshd wasn't restarted — the file is not the daemon."
+  - id: maxauth-effective
+    desc: "sshd effectively enforces MaxAuthTries 3 (both boxes)"
+    type: command
+    hosts: [web01, db01]
+    cmd: "sshd -T | grep -i '^maxauthtries'"
+    expect: {rc: 0, stdout_regex: "maxauthtries 3"}
+    fail: "dana: maxauthtries isn't 3 in the effective config. Same drill: line + restart, then trust only sshd -T."
+  - id: ssh-still-up
+    desc: "ssh survived your hardening (both boxes)"
+    type: service_active
+    hosts: [web01, db01]
+    service: ssh
+    fail: "dana: sshd is DOWN on a box. Congratulations, the botnet can't get in and NEITHER CAN WE. `quest reset` rebuilds the fleet; then check your sshd_config lines for typos before the restart task."
+
+solution: |
+  `~/nimbus/act2/harden.yml`:
+  ```yaml
+  ---
+  - name: SSH hardening (scan findings 1 and 2)
+    hosts: production
+    become: true
+    tasks:
+      - name: No root login over SSH
+        ansible.builtin.lineinfile:
+          path: /etc/ssh/sshd_config
+          regexp: '^#?PermitRootLogin'
+          line: 'PermitRootLogin no'
+
+      - name: Cap auth retries
+        ansible.builtin.lineinfile:
+          path: /etc/ssh/sshd_config
+          regexp: '^#?MaxAuthTries'
+          line: 'MaxAuthTries 3'
+
+      - name: Restart ssh to apply
+        ansible.builtin.service:
+          name: ssh
+          state: restarted
+  ```
+
+  ```bash
+  ansible-playbook -i inventory.yml act2/harden.yml
+  ansible production -i inventory.yml -m command -a 'sshd -T' --become | grep -Ei 'permitrootlogin|maxauthtries'
+  ```
+
+  **Commentary.** Why lineinfile and not copy? `sshd_config` is *shared
+  territory* — the distro owns most of it, you own two lines. Own what you
+  manage, leave the rest alone. And that restart task restarting on every
+  run even when nothing changed? Correctly bothered? Good — that's the
+  entire motivation for handlers, arriving in Act 3. (Your bonus question:
+  sshd restarts don't kill established connections — only new handshakes
+  hit the new daemon. That's why Ansible survived its own restart.)
+
+debrief: |
+  > **dana:** scan's clean on both findings. the botnet's still knocking, but
+  > now it gets 3 tries and the door doesn't even THEORETICALLY open for root.
+  >
+  > **priya:** so it WAS bad before?
+  >
+  > **dana:** priya, some questions are better filed as retrospectives.
+
+  What you learned: lineinfile = surgical config edits (regexp locates,
+  line declares); config files are inert until the service reloads; and a
+  properly planted itch about non-idempotent restart tasks.
+
+autoplay:
+  files:
+    act2/harden.yml: |
+      ---
+      - name: SSH hardening (scan findings 1 and 2)
+        hosts: production
+        become: true
+        tasks:
+          - name: No root login over SSH
+            ansible.builtin.lineinfile:
+              path: /etc/ssh/sshd_config
+              regexp: '^#?PermitRootLogin'
+              line: 'PermitRootLogin no'
+
+          - name: Cap auth retries
+            ansible.builtin.lineinfile:
+              path: /etc/ssh/sshd_config
+              regexp: '^#?MaxAuthTries'
+              line: 'MaxAuthTries 3'
+
+          - name: Restart ssh to apply
+            ansible.builtin.service:
+              name: ssh
+              state: restarted
+  commands:
+    - "ansible-playbook -i inventory.yml act2/harden.yml"

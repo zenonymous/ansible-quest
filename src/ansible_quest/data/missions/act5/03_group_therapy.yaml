@@ -1,0 +1,188 @@
+id: act5-03
+act: 5
+n: 3
+title: "Group Therapy"
+concept: "Inventory plugins: constructed groups, inventory directories, composing sources"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 10:36
+  >
+  > **carol:** as promised: your script works, but now you MAINTAIN a
+  > program. the modern move is inventory **plugins** — config files that
+  > declare what you want, engine code someone else debugs.
+  >
+  > **dana:** and I have a real need for it: the web boxes and the load
+  > balancer together form what I keep calling "the frontline" — everything
+  > a customer packet touches. I say it in every incident call and then
+  > type three group names. make `frontline` a real group, WITHOUT anyone
+  > editing labels or the script.
+  >
+  > **carol:** that's the `constructed` plugin: derive new groups from
+  > logic over the inventory you already have. layer it ON TOP of your
+  > script — sources compose. and while you're in there, make the whole
+  > arrangement the project DEFAULT so nobody types -i ever again.
+
+  Turn `inventory/` into a **composed inventory directory**: your script +
+  a `constructed` plugin config, wired into ansible.cfg.
+
+explainer: |
+  **Inventory plugins** are the modern face of dynamic inventory: instead
+  of maintaining a script, you write a small YAML config for an engine
+  someone else maintains (`amazon.aws.aws_ec2`, `community.docker.docker_containers`,
+  etc.). Your hand-rolled script stays valuable — plenty of shops have
+  one-off sources — but plugins should be your default reach.
+
+  **The `constructed` plugin** is special: its "source" is the rest of your
+  inventory. It derives *new* groups and vars from what other sources
+  already loaded:
+
+  ```yaml
+  # inventory/20-constructed.yml
+  plugin: ansible.builtin.constructed
+  strict: false
+  groups:
+    # new group <- boolean expression over each host's vars/groups
+    frontline: "'web' in group_names or 'loadbalancers' in group_names"
+  compose:
+    # derived VARS too, e.g. a per-host label for logs:
+    nimbus_tier: "'edge' if 'loadbalancers' in group_names else 'app'"
+  ```
+
+  (`keyed_groups` also exists — auto-group hosts by a variable's value,
+  e.g. one group per datacenter. Same idea, data-driven.)
+
+  **Composition.** Point Ansible at the *directory*:
+
+  ```ini
+  [defaults]
+  inventory = inventory
+  ```
+
+  Every source inside loads in filename order — hence the `20-` prefix
+  convention: scripts/static sources first, constructed LAST (it can only
+  see what loaded before it). One warning saves you an afternoon: the
+  constructed config must end in `.yml`/`.yaml`, and the file must say
+  `plugin: constructed` (or the FQCN) — otherwise Ansible tries to parse
+  it as a *static* YAML inventory and you get ghost groups.
+
+objectives:
+  - "Create `inventory/20-constructed.yml` deriving group `frontline` = web ∪ loadbalancers, and a composed var `nimbus_tier` (edge for lb, app otherwise)"
+  - "Switch `ansible.cfg` inventory to the `inventory` directory — script + constructed, composed, default"
+  - "`ansible-inventory --graph` (no -i!) shows @frontline with web01-03 + lb01, and db01 NOT in it"
+  - "`ansible frontline -m ping` — four pongs, one incident-call phrase made executable"
+
+hints:
+  - "Two small files change: the new inventory/20-constructed.yml, and one line in ansible.cfg (inventory = inventory). Your script keeps doing the discovery; constructed only rearranges."
+  - "If @frontline is empty: constructed loaded BEFORE the script (name it so it sorts after, e.g. 20- prefix) or the expression quotes are off — the whole thing is a string: \"'web' in group_names or …\". If ansible warns 'Unable to parse .../20-constructed.yml as inventory source', you're missing the plugin: line."
+  - |
+    The complete constructed file:
+    ```yaml
+    plugin: ansible.builtin.constructed
+    strict: false
+    groups:
+      frontline: "'web' in group_names or 'loadbalancers' in group_names"
+    compose:
+      nimbus_tier: "'edge' if 'loadbalancers' in group_names else 'app'"
+    ```
+    And ansible.cfg: `inventory = inventory`
+
+checks:
+  - id: constructed-config
+    desc: "a constructed plugin config lives in inventory/"
+    type: local_command
+    cmd: "grep -l 'plugin:.*constructed' inventory/*.yml inventory/*.yaml 2>/dev/null"
+    expect: {rc: 0}
+    fail: "carol: no inventory/*.yml declaring the constructed plugin. Remember: without the plugin: line it's just a weird empty static inventory."
+  - id: cfg-directory
+    desc: "ansible.cfg defaults to the inventory DIRECTORY"
+    type: local_command
+    cmd: "grep -Eq '^\\s*inventory\\s*=\\s*inventory/?\\s*$' ansible.cfg"
+    expect: {rc: 0}
+    fail: "dana: ansible.cfg should point at the inventory directory itself (inventory = inventory) so the script and the plugin compose by default."
+  - id: frontline-membership
+    desc: "@frontline = the three web boxes + lb01"
+    type: local_command
+    cmd: "ansible-inventory --graph frontline"
+    expect: {rc: 0, stdout_contains: ["web01", "web02", "web03", "lb01"]}
+    fail: "dana: `ansible-inventory --graph frontline` doesn't show all four. Load order or expression — check the two classic failure modes in the hints."
+  - id: db-not-frontline
+    desc: "db01 stays out of the frontline (customers don't touch the db)"
+    type: local_command
+    cmd: "ansible-inventory --graph frontline"
+    expect: {rc: 0, stdout_not_regex: "db01"}
+    fail: "carol: db01 ended up in frontline?? your boolean is too generous — 'production' would match everyone, the expression must test web/loadbalancers membership specifically."
+  - id: tier-var-composed
+    desc: "the composed nimbus_tier var resolves (edge on lb01)"
+    type: local_command
+    cmd: "ansible lb01 -m debug -a 'var=nimbus_tier'"
+    expect: {rc: 0, stdout_contains: "edge"}
+    fail: "carol: lb01 doesn't report nimbus_tier=edge. compose: entries are Jinja expressions — check the inline-if syntax and the plugin file loads last."
+  - id: frontline-pings
+    desc: "the frontline answers as one unit"
+    type: ansible_ping
+    pattern: frontline
+    fail: "dana: `ansible frontline -m ping` isn't four green pongs. If the group resolves but pings fail, the underlying script vars regressed — graph first, then ping."
+
+solution: |
+  `inventory/20-constructed.yml`:
+  ```yaml
+  plugin: ansible.builtin.constructed
+  strict: false
+  groups:
+    frontline: "'web' in group_names or 'loadbalancers' in group_names"
+  compose:
+    nimbus_tier: "'edge' if 'loadbalancers' in group_names else 'app'"
+  ```
+
+  `ansible.cfg` change:
+  ```ini
+  inventory = inventory
+  ```
+
+  ```bash
+  ansible-inventory --graph          # @frontline appears, fed by the script
+  ansible frontline -m ping          # 4 pongs
+  ansible lb01 -m debug -a 'var=nimbus_tier'   # "edge"
+  ```
+
+  **Commentary.** Notice the layering: *discovery* (your script: what
+  exists, how to reach it) is now separate from *classification*
+  (constructed: what things MEAN — frontline, tiers). Discovery changes
+  when infrastructure changes; classification changes when your mental
+  model does. Keeping them in separate files with separate lifecycles is
+  the design insight; `constructed` is just the tool that permits it.
+  This exact pattern — cloud plugin + constructed on top — is how mature
+  shops run thousand-host inventories.
+
+debrief: |
+  > **dana:** (in an incident call, visibly delighted) "checking the
+  > frontline" — types `ansible frontline -m ping` — "frontline's fine."
+  > I've waited my whole career to do that.
+  >
+  > **carol:** language becomes groups, groups become targets. the
+  > infrastructure now speaks ops. next: making CHANGES across it without
+  > taking everything down at once — the load balancer finally earns
+  > its keep.
+
+  What you learned: inventory plugins vs scripts, constructed groups &
+  compose, inventory directories and source ordering.
+
+autoplay:
+  files:
+    inventory/20-constructed.yml: |
+      plugin: ansible.builtin.constructed
+      strict: false
+      groups:
+        frontline: "'web' in group_names or 'loadbalancers' in group_names"
+      compose:
+        nimbus_tier: "'edge' if 'loadbalancers' in group_names else 'app'"
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      vault_password_file = .vault_pass
+  commands:
+    - "ansible frontline -m ping"

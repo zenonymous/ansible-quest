@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ansible-quest"
+version = "0.1.0"
+description = "Ansible Quest — a story-driven, auto-validated Ansible learning game"
+requires-python = ">=3.10"
+dependencies = [
+    "rich>=13.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+# Installed by setup.sh into the quest venv so the learner has real tooling.
+tooling = [
+    "ansible>=9.0",
+    "ansible-lint>=24.0",
+    "molecule>=24.0",
+    "molecule-plugins[docker]>=23.5",
+]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+quest = "ansible_quest.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ansible_quest = ["data/**/*.yaml", "data/**/*.yml"]

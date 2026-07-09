@@ -1,0 +1,214 @@
+id: act4-03
+act: 4
+n: 3
+title: "Standing on Shoulders"
+concept: "Collections and Galaxy: FQCNs, requirements.yml, installing shared code"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 13:20
+  >
+  > **bob (data):** hi! new guy problem: I'm correlating logs across boxes
+  > and the timestamps are a LIE. every server thinks it's in UTC, my
+  > laptop is in Amsterdam, and one cron job appears to fire before the
+  > event that causes it.
+  >
+  > **dana:** company decision: everything runs Europe/Amsterdam. before
+  > you hand-craft timezone logic — DON'T. someone on the internet already
+  > wrote a proper timezone module. it lives in a **collection**. learn
+  > the ecosystem: declare the dependency in `requirements.yml` like a
+  > grown-up project, install it with `ansible-galaxy`, use it.
+  >
+  > **carol:** the dependency file matters more than the module. I want
+  > `git clone` + one install command to fully reproduce your control node.
+
+  Today: **collections** — Ansible's package format — and **Galaxy**, the
+  ecosystem they ship on.
+
+explainer: |
+  **Collections** are how Ansible distributes modules/roles/plugins.
+  Remember writing `ansible.builtin.apt`? That's a **FQCN** — Fully
+  Qualified Collection Name: collection `ansible.builtin`, module `apt`.
+  You've been using collections since Act 2.
+
+  Beyond builtin, the ecosystem: `community.general` (the big grab-bag —
+  today's `timezone` module lives there), `ansible.posix`, `community.docker`,
+  vendor collections for clouds. Browse at galaxy.ansible.com, inspect from
+  the terminal:
+
+  ```bash
+  ansible-galaxy collection list             # what's installed
+  ansible-doc community.general.timezone     # docs work the same
+  ```
+
+  **Declare, don't accumulate.** The professional pattern is a
+  `requirements.yml` at the project root:
+
+  ```yaml
+  collections:
+    - name: community.general
+      version: ">=8.0.0"
+  ```
+
+  ```bash
+  ansible-galaxy collection install -r requirements.yml
+  ```
+
+  Now your control node is *reproducible*: clone + install = identical
+  tooling, no "works on dana's machine". (Same file can pin roles from
+  Galaxy too, under a `roles:` key.)
+
+  A note on trust: Galaxy is npm-for-infra — same superpowers, same supply
+  chain caveats. `community.*` and `ansible.*` namespaces are
+  community/Red Hat maintained and widely deployed; random personal
+  namespaces deserve the same squint as any random dependency that will
+  run as root on your fleet.
+
+  Today's borrowed module:
+  ```yaml
+  - name: Company timezone
+    community.general.timezone:
+      name: Europe/Amsterdam
+  ```
+  Idempotent, handles the distro details, notifies cron implications —
+  everything your hand-rolled `command: timedatectl` wouldn't.
+
+objectives:
+  - "`~/nimbus/requirements.yml` declaring `community.general`; install it via `ansible-galaxy collection install -r requirements.yml`"
+  - "A small `nimbus_base` role (tasks + a play in site.yml on `production`): set timezone Europe/Amsterdam with the FQCN module — this role is also a natural home for your motd/packages tasks if you feel tidy (optional)"
+  - "All three boxes report Europe/Amsterdam; `date` on them shows CET/CEST"
+  - "site.yml stays the single entry point: the new play/role rides in it"
+
+hints:
+  - "requirements.yml is 2 lines (collections: + - name: community.general). The role is minimal: roles/nimbus_base/tasks/main.yml with the one timezone task; then a second play in site.yml: hosts production, become, roles: [nimbus_base]."
+  - "If ansible says 'couldn't resolve module community.general.timezone', the collection isn't installed where ansible looks — run the ansible-galaxy install and check with `ansible-galaxy collection list | grep community.general`. Verify a box with: ansible db01 -i inventory.yml -m command -a 'timedatectl show -p Timezone --value' --become"
+  - |
+    Everything new, in full:
+    ```yaml
+    # requirements.yml
+    collections:
+      - name: community.general
+    ```
+    ```yaml
+    # roles/nimbus_base/tasks/main.yml
+    ---
+    - name: Company timezone
+      community.general.timezone:
+        name: Europe/Amsterdam
+    ```
+    ```yaml
+    # appended play in site.yml
+    - name: Base state
+      hosts: production
+      become: true
+      roles:
+        - nimbus_base
+    ```
+
+checks:
+  - id: requirements-declared
+    desc: "requirements.yml declares community.general"
+    type: local_file_contains
+    path: "requirements.yml"
+    pattern: "community\\.general"
+    fail: "carol: no requirements.yml declaring community.general. 'It's installed on my machine' is where reproducibility goes to die."
+  - id: collection-installed
+    desc: "the collection is actually installed"
+    type: local_command
+    cmd: "ansible-galaxy collection list 2>/dev/null | grep -q community.general"
+    expect: {rc: 0}
+    fail: "carol: ansible-galaxy collection list doesn't show community.general. Run the install against the requirements file — that's the command that makes the file mean something."
+  - id: fqcn-used
+    desc: "the playbook/role uses the module by FQCN"
+    type: local_command
+    cmd: "grep -rq 'community.general.timezone' roles/ site.yml"
+    expect: {rc: 0}
+    fail: "dana: I don't find community.general.timezone in your roles or site.yml. Bare 'timezone:' may resolve today, but FQCN is the style that never ambushes you."
+  - id: tz-set-everywhere
+    desc: "all production boxes run Europe/Amsterdam"
+    type: command
+    hosts: [all]
+    cmd: "timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone"
+    expect: {rc: 0, stdout_contains: "Europe/Amsterdam"}
+    fail: "bob: a box still isn't on Europe/Amsterdam and my log correlation continues to imply time travel. Did the play target production?"
+  - id: idempotent
+    desc: "site.yml (now two plays) re-runs clean"
+    type: playbook_idempotent
+    playbook: "site.yml"
+    inventory: "inventory.yml"
+    fail: "dana: re-run not clean. The borrowed module is idempotent — if something changed, it's likely your own additions around it."
+
+solution: |
+  `~/nimbus/requirements.yml`:
+  ```yaml
+  collections:
+    - name: community.general
+  ```
+  ```bash
+  ansible-galaxy collection install -r requirements.yml
+  ```
+
+  `roles/nimbus_base/tasks/main.yml`:
+  ```yaml
+  ---
+  - name: Company timezone
+    community.general.timezone:
+      name: Europe/Amsterdam
+  ```
+
+  `site.yml` grows a play:
+  ```yaml
+  - name: Base state
+    hosts: production
+    become: true
+    roles:
+      - nimbus_base
+  ```
+
+  **Commentary.** The timezone task is one line because someone else wrote
+  the other three hundred — distro detection, timedatectl vs /etc/timezone,
+  idempotence, error messages. That's the collection bargain: FQCNs to say
+  precisely whose code runs, requirements.yml to make it reproducible, and
+  the same `ansible-doc` everywhere. Your infra repo now has a dependency
+  manifest, exactly like any other software project — because it IS one.
+
+debrief: |
+  > **bob:** timestamps agree across the fleet. my cron job now fires
+  > AFTER its cause. causality: restored.
+  >
+  > **carol:** I nuked my laptop's ansible dirs and rebuilt from your repo
+  > in one command. passed my audit. reluctantly impressed.
+  >
+  > **dana:** last piece of professionalization tomorrow: every command
+  > you type still has `-i inventory.yml` in it and honestly it's getting
+  > embarrassing.
+
+  What you learned: collections & FQCNs, Galaxy, requirements.yml as the
+  reproducibility contract.
+
+autoplay:
+  files:
+    requirements.yml: |
+      collections:
+        - name: community.general
+    roles/nimbus_base/tasks/main.yml: |
+      ---
+      - name: Company timezone
+        community.general.timezone:
+          name: Europe/Amsterdam
+    site.yml: |
+      ---
+      - name: Web tier
+        hosts: web
+        become: true
+        roles:
+          - nimbus_web
+
+      - name: Base state
+        hosts: production
+        become: true
+        roles:
+          - nimbus_base
+  commands:
+    - "ansible-galaxy collection install -r requirements.yml"
+    - "ansible-playbook -i inventory.yml site.yml"

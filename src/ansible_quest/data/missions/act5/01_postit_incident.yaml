@@ -1,0 +1,226 @@
+id: act5-01
+act: 5
+n: 1
+title: "The Post-It Note Incident"
+concept: "Ansible Vault: encrypted variable files, vault_password_file, secrets hygiene"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — monday, 08:47
+  >
+  > **carol:** morning. pre-coffee horror report: while archiving Gerald's
+  > desk I found a post-it. it says `db: hunter2-nimbus-9000`. that is the
+  > PRODUCTION DATABASE PASSWORD. it has been stuck to a MONITOR. facing
+  > a WINDOW.
+  >
+  > **priya:** is that b—
+  >
+  > **carol:** yes priya it's bad. and before anyone suggests it: putting
+  > it in git in plaintext is the same post-it with version history.
+  >
+  > **dana:** new hire — customer data lands next month, so this is now
+  > your problem. the db password goes into the repo **encrypted**, gets
+  > onto db01 as a proper config file, and must never exist in plaintext
+  > in the project. Ansible has a thing for exactly this. it's called
+  > Vault and no it's not optional.
+
+  **Ansible Vault**: encrypt variable files at rest; playbooks use them
+  transparently; git history stays clean forever.
+
+explainer: |
+  **Vault** encrypts YAML files (or single values) with AES256 under a
+  passphrase. Encrypted files drop into all the usual variable locations —
+  Ansible decrypts them in memory at runtime:
+
+  ```bash
+  ansible-vault create group_vars/db/vault.yml   # opens $EDITOR
+  ansible-vault edit   group_vars/db/vault.yml   # later edits
+  ansible-vault view   group_vars/db/vault.yml   # read-only peek
+  ```
+
+  (Note `group_vars/db/` is now a *directory* — a group's vars can be
+  split across multiple files, so the convention is `vars.yml` for plain
+  data + `vault.yml` for secrets, side by side.)
+
+  Inside, it's just YAML — say `nimbus_db_password: hunter2-nimbus-9000`.
+  On disk, it's `$ANSIBLE_VAULT;1.1;AES256` + ciphertext. Safe to commit,
+  safe to email to your enemies.
+
+  **The passphrase** has to come from somewhere at runtime:
+  - `--ask-vault-pass` — interactive prompt, fine for humans;
+  - `vault_password_file` in ansible.cfg — a file holding the passphrase,
+    for automation. The passphrase file is the new crown jewel: it lives
+    OUTSIDE version control (`.gitignore` it!), mode 0600. You've moved
+    the secret-keeping problem from "every secret" to "one local file" —
+    that's a real win, not a shell game. (Bigger shops: password managers,
+    HSMs, or `--vault-id` per environment.)
+
+  ```ini
+  [defaults]
+  vault_password_file = .vault_pass
+  ```
+
+  From there, `{{ nimbus_db_password }}` works in tasks and templates like
+  any variable. The playbook doesn't know it's secret. Perfect.
+
+  Hygiene rules that make audits boring: secrets only in vault files;
+  rendered configs holding secrets get `mode: "0600"`; and never `debug:`
+  a secret (it goes to logs — `no_log: true` on tasks that might leak).
+
+objectives:
+  - "Create `.vault_pass` (your choice of passphrase, mode 0600) and register it in ansible.cfg; add a `.gitignore` line for it"
+  - "Create ENCRYPTED `group_vars/db/vault.yml` with `nimbus_db_password: hunter2-nimbus-9000` (yes, we're keeping Gerald's password for now — rotation is next month's fire)"
+  - "`~/nimbus/act5/dbconfig.yml` + template: render `/etc/nimbus/db.conf` on the `db` group — lines `user=nimbus_app` and `password=<the vaulted var>` — owner root, mode 0600"
+  - "The secret must appear in NO plaintext file anywhere in ~/nimbus (the check greps everything; vault ciphertext is exempt)"
+
+hints:
+  - "Order of operations: echo a passphrase into .vault_pass + chmod 600 + add the cfg line FIRST — then ansible-vault create picks up the passphrase file automatically and the playbook run needs no extra flags at all."
+  - "If `ansible-vault create` opens vi and you regret your life: EDITOR=nano ansible-vault create … . If the play fails with 'Attempting to decrypt but no vault secrets found', the cfg line didn't land. And group_vars/db must be a DIRECTORY — if you already have group_vars/db.yml from act3, turn it into db/vars.yml + db/vault.yml."
+  - |
+    The template (act5/templates/db.conf.j2) and task core:
+    ```jinja
+    user=nimbus_app
+    password={{ nimbus_db_password }}
+    ```
+    ```yaml
+    - name: DB credentials file
+      ansible.builtin.template:
+        src: templates/db.conf.j2
+        dest: /etc/nimbus/db.conf
+        owner: root
+        group: root
+        mode: "0600"
+    ```
+    (plus a file task for /etc/nimbus, and hosts: db / become: true)
+
+checks:
+  - id: vault-encrypted
+    desc: "group_vars/db/vault.yml exists and is actually encrypted"
+    type: local_command
+    cmd: "head -c 14 group_vars/db/vault.yml | grep -q '^\\$ANSIBLE_VAULT'"
+    expect: {rc: 0}
+    fail: "carol: group_vars/db/vault.yml is missing or NOT ENCRYPTED. If you can read the password by cat-ing it, so can the git history and the window across from Gerald's desk."
+  - id: vault-pass-file
+    desc: ".vault_pass exists (0600) and ansible.cfg points at it"
+    type: local_command
+    cmd: "test -f .vault_pass && [ \"$(stat -c %a .vault_pass 2>/dev/null || stat -f %Lp .vault_pass)\" = '600' ] && grep -q 'vault_password_file' ansible.cfg && grep -q '.vault_pass' .gitignore"
+    expect: {rc: 0}
+    fail: "carol: the passphrase file setup is incomplete — .vault_pass (mode 600), the ansible.cfg vault_password_file line, and a .gitignore entry. All three or it doesn't count."
+  - id: no-plaintext-anywhere
+    desc: "the secret exists in NO plaintext file in the repo"
+    type: workspace_scan_absent
+    pattern: "hunter2-nimbus-9000"
+    fail: "carol: I grepped your workspace and found the password IN PLAINTEXT. That's the post-it with extra steps. It may only live inside the vault file. (Check stray act5 scratch files and editor backups.)"
+  - id: secret-deployed
+    desc: "db01 has /etc/nimbus/db.conf with the real password"
+    type: file_contains
+    host: db01
+    path: /etc/nimbus/db.conf
+    patterns: ["^user=nimbus_app$", "^password=hunter2-nimbus-9000$"]
+    fail: "dana: db01's /etc/nimbus/db.conf is missing or doesn't carry the credentials. The vaulted var templates like any other — if the template renders the variable NAME, your Jinja braces are off."
+  - id: secret-file-locked
+    desc: "the rendered secret file is root-owned, mode 0600"
+    type: file_stat
+    host: db01
+    path: /etc/nimbus/db.conf
+    mode: "600"
+    owner: root
+    fail: "carol: db.conf is world-readable or wrongly owned. Encrypting in git and then chmod 644 on the server is deeply funny and absolutely forbidden."
+  - id: idempotent
+    desc: "the vault-using playbook re-runs clean, no flags needed"
+    type: playbook_idempotent
+    playbook: "act5/dbconfig.yml"
+    fail: "dana: `ansible-playbook act5/dbconfig.yml` should just work (cfg supplies inventory AND vault pass) and re-run at changed=0."
+
+solution: |
+  ```bash
+  cd ~/nimbus
+  echo 'a-long-passphrase-you-chose' > .vault_pass && chmod 600 .vault_pass
+  echo '.vault_pass' >> .gitignore
+  # ansible.cfg [defaults] gains:  vault_password_file = .vault_pass
+  mkdir -p group_vars/db
+  ansible-vault create group_vars/db/vault.yml
+  # in the editor:  nimbus_db_password: hunter2-nimbus-9000
+  ```
+
+  `act5/templates/db.conf.j2`:
+  ```jinja
+  user=nimbus_app
+  password={{ nimbus_db_password }}
+  ```
+
+  `act5/dbconfig.yml`:
+  ```yaml
+  ---
+  - name: DB credentials, vault-fed
+    hosts: db
+    become: true
+    tasks:
+      - name: Config dir
+        ansible.builtin.file: {path: /etc/nimbus, state: directory, mode: "0755"}
+      - name: DB credentials file
+        ansible.builtin.template:
+          src: templates/db.conf.j2
+          dest: /etc/nimbus/db.conf
+          owner: root
+          group: root
+          mode: "0600"
+  ```
+
+  **Commentary.** Walk the secret's whole life: at rest in git —
+  ciphertext. In transit — SSH. On the box — 0600 root file. In playbook
+  output — just a variable name. The only plaintext copy is on db01, where
+  the app needs it. And notice what stayed ordinary: the template, the
+  task, the run command. Vault's best feature is how little the rest of
+  your code knows it exists.
+
+debrief: |
+  > **carol:** repo grepped: ciphertext only. db01: locked file. post-it:
+  > ceremonially burned in the parking lot. priya filmed it for the
+  > investors, somehow it works as a security culture artifact.
+  >
+  > **priya:** also!! the three new servers arrive tomorrow!! web03 and a
+  > LOAD BALANCER and — dana what was the third one
+  >
+  > **dana:** the third one is "we'll see". new hire: five boxes tomorrow.
+  > maintaining that inventory file by hand is about to stop scaling. sleep
+  > well.
+
+  What you learned: vault create/edit/view, vault_password_file, the
+  vars.yml/vault.yml split, and end-to-end secret hygiene.
+
+autoplay:
+  files:
+    .gitignore: |
+      .vault_pass
+    .vault_pass: |
+      quest-autoplay-vault-passphrase
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory.yml
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      vault_password_file = .vault_pass
+    act5/templates/db.conf.j2: |
+      user=nimbus_app
+      password={{ nimbus_db_password }}
+    act5/dbconfig.yml: |
+      ---
+      - name: DB credentials, vault-fed
+        hosts: db
+        become: true
+        tasks:
+          - name: Config dir
+            ansible.builtin.file: {path: /etc/nimbus, state: directory, mode: "0755"}
+          - name: DB credentials file
+            ansible.builtin.template:
+              src: templates/db.conf.j2
+              dest: /etc/nimbus/db.conf
+              owner: root
+              group: root
+              mode: "0600"
+  commands:
+    - "chmod 600 .vault_pass"
+    - "mkdir -p group_vars/db && printf 'nimbus_db_password: hunter2-nimbus-9000\\n' > /tmp/.qv.yml && ansible-vault encrypt --output group_vars/db/vault.yml /tmp/.qv.yml && rm /tmp/.qv.yml"
+    - "ansible-playbook act5/dbconfig.yml"

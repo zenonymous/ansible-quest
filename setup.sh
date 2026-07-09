@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Ansible Quest one-command installer.
+#   ./setup.sh            install everything + smoke test
+#   ./setup.sh --no-smoke skip the smoke test
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QUEST_HOME="${QUEST_HOME:-$HOME/.ansible-quest}"
+VENV="$QUEST_HOME/venv"
+BIN_DIR="${QUEST_BIN_DIR:-$HOME/.local/bin}"
+IMAGE="ansible-quest-base:latest"
+SMOKE=1
+[[ "${1:-}" == "--no-smoke" ]] && SMOKE=0
+
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# --- prerequisites ---------------------------------------------------------
+
+say "Checking prerequisites"
+
+if ! command -v docker >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
+Docker is not installed. On Ubuntu, install it with (requires sudo):
+
+    sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2
+    sudo usermod -aG docker "$USER"    # then log out and back in
+
+Re-run ./setup.sh afterwards.
+EOF
+    exit 1
+fi
+docker info >/dev/null 2>&1 || fail "docker is installed but the daemon is unreachable.
+If you just added yourself to the docker group, log out and back in.
+(Check: docker info)"
+docker compose version >/dev/null 2>&1 || fail "the 'docker compose' plugin is missing.
+On Ubuntu: sudo apt-get install -y docker-compose-v2"
+
+PYTHON=""
+for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)'; then
+            PYTHON="$(command -v "$candidate")"
+            break
+        fi
+    fi
+done
+[[ -n "$PYTHON" ]] || fail "need Python >= 3.10 (found none). On Ubuntu: sudo apt-get install -y python3 python3-venv"
+"$PYTHON" -m venv --help >/dev/null 2>&1 || fail "python venv module missing. On Ubuntu: sudo apt-get install -y python3-venv"
+say "Using $PYTHON"
+
+# --- venv: quest CLI + ansible + tooling ------------------------------------
+
+say "Creating venv at $VENV (quest CLI, Ansible, ansible-lint, molecule)"
+mkdir -p "$QUEST_HOME"
+[[ -d "$VENV" ]] || "$PYTHON" -m venv "$VENV"
+"$VENV/bin/pip" install --quiet --upgrade pip
+"$VENV/bin/pip" install --quiet -e "$HERE[tooling]"
+
+say "Linking CLI tools into $BIN_DIR"
+mkdir -p "$BIN_DIR"
+for tool in quest ansible ansible-playbook ansible-galaxy ansible-doc \
+            ansible-vault ansible-inventory ansible-config ansible-console \
+            ansible-lint molecule; do
+    [[ -x "$VENV/bin/$tool" ]] && ln -sf "$VENV/bin/$tool" "$BIN_DIR/$tool"
+done
+case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) echo "NOTE: add $BIN_DIR to your PATH (e.g. echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc)";;
+esac
+
+# --- SSH key the fleet trusts ------------------------------------------------
+
+if [[ ! -f "$QUEST_HOME/keys/id_ed25519" ]]; then
+    say "Generating fleet SSH key"
+    mkdir -p "$QUEST_HOME/keys"
+    ssh-keygen -q -t ed25519 -N '' -C 'ansible-quest' -f "$QUEST_HOME/keys/id_ed25519"
+fi
+
+# --- base image --------------------------------------------------------------
+
+say "Building base image $IMAGE (Ubuntu 24.04 + systemd + sshd)"
+docker build -q -t "$IMAGE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker" >/dev/null
+
+# --- smoke test --------------------------------------------------------------
+
+if [[ "$SMOKE" == 1 ]]; then
+    say "Smoke test: booting a throwaway server and pinging it with Ansible"
+    NAME=quest-smoke
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker run -d --name "$NAME" --privileged --cgroupns=host \
+        --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+        -p 127.0.0.1:2299:22 "$IMAGE" >/dev/null
+    cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+
+    for i in $(seq 1 60); do
+        if docker exec "$NAME" systemctl is-active ssh >/dev/null 2>&1; then break; fi
+        sleep 1
+        [[ $i == 60 ]] && fail "smoke container's sshd never came up (docker logs $NAME)"
+    done
+    PUB="$(cat "$QUEST_HOME/keys/id_ed25519.pub")"
+    docker exec "$NAME" bash -c "install -d -m700 -o deploy -g deploy /home/deploy/.ssh \
+        && echo '$PUB' > /home/deploy/.ssh/authorized_keys \
+        && chown deploy:deploy /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys"
+
+    ANSIBLE_HOST_KEY_CHECKING=False "$VENV/bin/ansible" all \
+        -i '127.0.0.1,' -e 'ansible_port=2299 ansible_user=deploy' \
+        --private-key "$QUEST_HOME/keys/id_ed25519" -m ping >/dev/null \
+        || fail "Ansible could not ping the smoke-test server over SSH"
+    cleanup; trap - EXIT
+    say "Smoke test passed: SSH + Ansible + systemd container all working"
+fi
+
+say "Verifying installation"
+"$VENV/bin/quest" doctor || true
+
+cat <<'EOF'
+
+  ⚡ Ansible Quest is installed.
+
+     Start your first day at Nimbus Labs:
+
+         quest start
+
+EOF

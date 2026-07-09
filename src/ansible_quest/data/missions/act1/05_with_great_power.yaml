@@ -1,0 +1,135 @@
+id: act1-05
+act: 1
+n: 5
+title: "With Great Power"
+concept: "Privilege escalation: become, become_user, when to escalate"
+hosts: [web01, db01, legacy-mail]
+
+briefing: |
+  > **#ops-fires** — 15:22
+  >
+  > **marcus:** hey I tried to install htop on web01 with your fancy ansible
+  > thing and it yelled at me for like 40 lines
+  >
+  > **dana:** marcus. why are you installing things on web01.
+  >
+  > **marcus:** the beeping got worse, I wanted to see if a process was doing it
+  >
+  > **dana:** …new hire, please: install `htop` properly on ALL boxes so
+  > marcus stops freelancing. and put a login banner on every machine that
+  > says whose servers these are, so people like marcus feel appropriately
+  > watched. both need root, which is the actual lesson: read the 40 lines.
+
+  Package installs and `/etc/motd` are root territory. Learn `--become`.
+
+explainer: |
+  **Privilege escalation.** Ansible logs in as a normal user (`deploy`) and
+  stays that way unless you say otherwise. Marcus's 40 lines of yelling were
+  apt saying *permission denied*, wrapped in JSON.
+
+  The switch is **become** — "become another user for this task", almost
+  always root via sudo:
+
+  ```bash
+  ansible all -i inventory.ini -m apt -a "name=htop state=present" --become
+  ```
+
+  Pieces you'll meet:
+  - `--become` / (in playbooks later) `become: true` — escalate;
+  - `become_user` — escalate to someone other than root (default: root);
+  - `become_method` — how (default `sudo`);
+  - our fleet's `deploy` has passwordless sudo; on fleets that require a
+    password you'd add `--ask-become-pass`.
+
+  Today's module: **`apt`** — Debian/Ubuntu package state. Key args:
+  `name=`, `state=present|absent|latest`, and `update_cache=yes` (runs
+  `apt-get update` first — fresh containers have empty package lists, so
+  you need it).
+
+  **When to escalate:** exactly when the task needs it, never as a default.
+  Yesterday's rollcall files lived in deploy's home — no become. `/etc/motd`
+  and package databases belong to root — become. Escalating everything
+  "because it works" is how a typo in a path becomes a story you tell at
+  conferences.
+
+objectives:
+  - "Install `htop` on ALL three hosts ad-hoc, with the `apt` module (you'll need `update_cache=yes` and `--become`)"
+  - "Put a login banner in `/etc/motd` on ALL hosts with the `copy` module: exactly `Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.` (one line)"
+  - "Confirm the banner is owned by root — escalation really happened"
+  - "For contrast: run the motd command once WITHOUT `--become` and read the error you get. That's Marcus's 40 lines."
+
+hints:
+  - "Same ad-hoc shape as before, plus `--become` at the end. The apt module's args you need: name, state, update_cache. Check `ansible-doc -s apt`."
+  - "The motd is the same copy trick as the rollcall file — content= and dest=/etc/motd — but this time the destination is root-owned, so the command needs --become. Get the banner text exactly right, punctuation and all; compliance-brain dana WILL diff it."
+  - |
+    First one, fully assembled:
+    ```bash
+    ansible all -i inventory.ini -m apt \
+      -a "name=htop state=present update_cache=yes" --become
+    ```
+    The motd command is `-m copy -a 'content="...\n" dest=/etc/motd' --become`.
+
+checks:
+  - id: htop-installed
+    desc: "htop is installed on every host"
+    type: pkg
+    hosts: [all]
+    pkg: htop
+    fail: "dana: htop is missing on at least one box. apt module, state=present, update_cache=yes, and don't forget --become — package installs are root work."
+  - id: motd-content
+    desc: "the login banner is in /etc/motd on every host"
+    type: file_contains
+    hosts: [all]
+    path: /etc/motd
+    pattern: "^Nimbus Labs infrastructure\\. Managed by Ansible\\. Marcus, log off\\.$"
+    fail: "dana: /etc/motd doesn't carry the exact banner on every host. Exact text, one line: 'Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.'"
+  - id: motd-root-owned
+    desc: "/etc/motd is owned by root (escalation actually happened)"
+    type: file_stat
+    hosts: [all]
+    path: /etc/motd
+    owner: root
+    fail: "dana: /etc/motd isn't root-owned. If that happened, something creative occurred — reset and do it with copy + --become."
+
+solution: |
+  ```bash
+  cd ~/nimbus
+
+  # packages are root work
+  ansible all -i inventory.ini -m apt \
+    -a "name=htop state=present update_cache=yes" --become
+
+  # so is /etc — note the same copy module, just escalated
+  ansible all -i inventory.ini -m copy \
+    -a 'content="Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\n" dest=/etc/motd' \
+    --become
+
+  # the educational failure (permission denied, politely wrapped in JSON):
+  ansible web01 -i inventory.ini -m copy \
+    -a 'content="nope\n" dest=/etc/motd'
+  ```
+
+  **Commentary.** Notice what `--become` did *not* change: the SSH login is
+  still plain `deploy`. Escalation happens on the far side, per task, via
+  sudo — same as you'd do interactively, minus the typing. And the failed
+  no-become run is worth internalizing: Ansible's errors are verbose but
+  they almost always contain the real Unix error verbatim. Learn to skim to
+  `"msg":` — future you saves hours.
+
+debrief: |
+  > **marcus:** logged into web01 to check the beeping and the server TOLD
+  > ME OFF by name?!
+  >
+  > **dana:** working as intended. also the beeping was your own laptop, marcus.
+  >
+  > **dana:** new hire: that's Act 1. you can reach every box, describe state,
+  > and escalate responsibly. tomorrow we stop doing things by hand — Gerald
+  > left behind a "deploy runbook" and I need you sitting down when you read it.
+
+  What you learned: become = per-task sudo on the far end. Escalate exactly
+  where needed. **Act 1 complete.**
+
+autoplay:
+  commands:
+    - "ansible all -i inventory.ini -m apt -a 'name=htop state=present update_cache=yes' --become"
+    - "ansible all -i inventory.ini -m copy -a 'content=\"Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\\n\" dest=/etc/motd' --become"

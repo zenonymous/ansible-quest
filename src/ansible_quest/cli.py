@@ -1,0 +1,314 @@
+"""The `quest` CLI — entry point for the whole game."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+from . import checks, config, docker_env, missions as missions_mod, ui
+from .missions import Mission, MissionError
+from .state import State
+
+INTRO = """\
+**Welcome to Nimbus Labs.**
+
+You're the new ops hire. Your predecessor, Gerald, left three weeks ago.
+Nobody knows why, nobody knows how anything works, and the only documentation
+is a sticky note that says *"DON'T TOUCH web01 ON THURSDAYS"*.
+
+The infrastructure is a handful of Ubuntu boxes held together with duct tape
+and cron jobs. Your job: automate it before it automates you out of a job.
+
+Your tools live in **~/nimbus/** (your workspace — resets never touch it).
+The fleet is containers that behave like real servers: SSH, sudo, systemd.
+
+Type `quest brief` any time to reread your current mission.
+"""
+
+FINALE = """\
+**From:** Priya (CEO)
+**To:** you
+
+Remember when deploying meant Gerald SSH-ing into boxes at 2am with a
+thermos of coffee and a prayer? Yeah. Me neither.
+
+Inventory as data. Playbooks in git. Secrets in vault. Rolling updates that
+don't page anyone. You didn't just put out the fires — you built a company
+where the fires don't start.
+
+Gerald sent a postcard from a beach somewhere. It just says *"finally"*.
+
+**You've completed Ansible Quest.** 🎓
+"""
+
+
+def _load_missions() -> list[Mission]:
+    try:
+        return missions_mod.load_all()
+    except MissionError as e:
+        ui.error(f"mission data is broken: {e}")
+        sys.exit(2)
+
+
+def _current(state: State, missions: list[Mission]) -> Mission | None:
+    if state.current is None:
+        return None
+    return missions_mod.by_id(missions, state.current)
+
+
+def _require_started(state: State) -> None:
+    if state.current is None and not state.completed:
+        ui.error("campaign not started yet — run `quest start`")
+        sys.exit(1)
+
+
+def _provision(mission: Mission, state: State) -> None:
+    try:
+        docker_env.provision(mission, state.workspace_path, on_progress=ui.progress)
+    except docker_env.DockerError as e:
+        ui.error(str(e))
+        sys.exit(1)
+    state.env_mission = mission.id
+    state.save()
+
+
+def _ensure_env(mission: Mission, state: State) -> None:
+    """Make sure the running fleet belongs to `mission` — without silently
+    wiping containers the learner has already been working on."""
+    try:
+        running = docker_env.running_hosts()
+    except docker_env.DockerError as e:
+        ui.error(f"cannot talk to Docker: {e}")
+        sys.exit(1)
+    if state.env_mission == mission.id and running >= set(mission.hosts):
+        return
+    if state.env_mission == mission.id and running:
+        ui.error(
+            f"some fleet containers are gone (running: {sorted(running) or 'none'}, "
+            f"needed: {mission.hosts}). Run `quest reset` to rebuild this mission's fleet.")
+        sys.exit(1)
+    _provision(mission, state)
+
+
+# ------------------------------------------------------------ subcommands
+
+def cmd_start(args) -> None:
+    state = State.load()
+    missions = _load_missions()
+    ok, msg = docker_env.docker_available()
+    if not ok:
+        ui.error(f"Docker is not usable: {msg}")
+        sys.exit(1)
+    ui.banner()
+    if state.current is None and not state.completed:
+        state.current = missions[0].id
+        state.started_at = time.time()
+        state.workspace_path.mkdir(parents=True, exist_ok=True)
+        state.save()
+        from rich.markdown import Markdown
+        from rich.panel import Panel
+        ui.console.print(Panel(Markdown(INTRO), title="[bold]Day one[/]",
+                               border_style="bright_blue", padding=(1, 2)))
+    mission = _current(state, missions)
+    if mission is None:
+        ui.status(missions, state, None)
+        return
+    ui.info(f"[dim]Resuming at mission {mission.label}[/]"
+            if state.completed else "[dim]Preparing your first mission…[/]")
+    _ensure_env(mission, state)
+    ui.briefing(mission)
+    ui.fleet_table(mission.hosts)
+
+
+def cmd_brief(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    mission = _current(state, missions)
+    if mission is None:
+        ui.status(missions, state, None)
+        return
+    ui.briefing(mission)
+    ui.fleet_table(mission.hosts)
+
+
+def cmd_check(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    mission = _current(state, missions)
+    if mission is None:
+        ui.info("[green]Campaign already complete — nothing left to check.[/]")
+        return
+    _ensure_env(mission, state)
+    with ui.console.status(f"[bold]Auditing the fleet for mission {mission.label}…[/]"):
+        results = checks.run_all(mission, state.workspace_path)
+    passed = ui.check_results(mission, results)
+    if not passed:
+        ui.info("[dim]Fix it and run `quest check` again. `quest hint` if you're stuck.[/]")
+        sys.exit(1)
+    state.mark_complete(mission.id)
+    ui.debrief(mission)
+    nxt = missions_mod.next_after(missions, mission.id)
+    state.current = nxt.id if nxt else None
+    state.save()
+    if nxt:
+        ui.info(f"[bold]Next up:[/] mission {nxt.label} — {nxt.title}")
+        ui.info("[dim]Preparing the fleet for the next mission…[/]")
+        _provision(nxt, state)
+        ui.info("Run [bold]quest brief[/] when you're ready.")
+    else:
+        from rich.markdown import Markdown
+        from rich.panel import Panel
+        ui.console.print(Panel(Markdown(FINALE), border_style="green", padding=(1, 2)))
+
+
+def cmd_hint(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    mission = _current(state, missions)
+    if mission is None:
+        ui.info("Campaign complete — no more hints needed, apparently.")
+        return
+    level = state.hints_revealed(mission.id)
+    if level < len(mission.hints):
+        level = state.reveal_hint(mission.id)
+        state.save()
+    ui.hint(mission, level)
+
+
+def cmd_status(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    ui.status(missions, state, _current(state, missions))
+
+
+def cmd_map(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    ui.campaign_map(missions, state)
+
+
+def cmd_reset(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    mission = _current(state, missions)
+    if mission is None:
+        ui.info("Campaign complete — nothing to reset.")
+        return
+    ui.info(f"Rebuilding a clean fleet for mission {mission.label} "
+            "[dim](your workspace is untouched)[/]…")
+    _provision(mission, state)
+    ui.info("[green]Fleet reset.[/]")
+
+
+def cmd_solution(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    if args.mission:
+        mission = missions_mod.by_id(missions, args.mission)
+    else:
+        done = [m for m in missions if state.is_complete(m.id)]
+        if not done:
+            ui.error("no completed missions yet — solutions unlock after you pass a mission")
+            sys.exit(1)
+        mission = done[-1]
+    if not state.is_complete(mission.id):
+        ui.error(f"mission {mission.label} isn't passed yet — no spoilers. "
+                 "(`quest hint` is the sanctioned way to get unstuck.)")
+        sys.exit(1)
+    ui.solution(mission)
+
+
+def cmd_env(args) -> None:
+    state = State.load()
+    _require_started(state)
+    missions = _load_missions()
+    mission = _current(state, missions)
+    hosts = mission.hosts if mission else []
+    if hosts:
+        ui.fleet_table(hosts)
+    else:
+        ui.info("no fleet for the current mission")
+
+
+def cmd_doctor(args) -> None:
+    ok, msg = docker_env.docker_available()
+    ui.info(f"{'✓' if ok else '✗'} docker daemon: {msg}")
+    try:
+        img = docker_env.image_exists()
+    except docker_env.DockerError:
+        img = False
+    ui.info(f"{'✓' if img else '✗'} base image {config.BASE_IMAGE}"
+            + ("" if img else " — run ./setup.sh"))
+    key = config.ssh_key().exists()
+    ui.info(f"{'✓' if key else '✗'} SSH key {config.ssh_key()}"
+            + ("" if key else " — run ./setup.sh"))
+    import shutil
+    for tool in ("ansible", "ansible-playbook", "ansible-doc", "ansible-lint"):
+        found = shutil.which(tool)
+        ui.info(f"{'✓' if found else '✗'} {tool}: {found or 'not on PATH'}")
+    try:
+        n = len(_load_missions())
+        ui.info(f"✓ mission data: {n} missions load cleanly")
+    except SystemExit:
+        pass
+    if not (ok and img and key):
+        sys.exit(1)
+
+
+def cmd_nuke(args) -> None:
+    if not args.yes:
+        answer = input("This removes all quest containers, the network, the base image "
+                       "and your progress (NOT your ~/nimbus workspace). Type 'nuke' to confirm: ")
+        if answer.strip() != "nuke":
+            ui.info("aborted")
+            return
+    docker_env.nuke()
+    state_path = config.state_file()
+    if state_path.exists():
+        state_path.unlink()
+    ui.info("[green]All quest infrastructure removed. Your workspace was left alone.[/]")
+    ui.info("Run ./setup.sh then `quest start` to begin again.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="quest",
+        description="Ansible Quest — learn Ansible by keeping Nimbus Labs alive.")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("start", help="begin or resume the campaign").set_defaults(fn=cmd_start)
+    sub.add_parser("brief", help="reshow the current mission briefing").set_defaults(fn=cmd_brief)
+    sub.add_parser("check", help="validate the current mission").set_defaults(fn=cmd_check)
+    sub.add_parser("hint", help="progressive hints (never the full answer)").set_defaults(fn=cmd_hint)
+    sub.add_parser("status", help="progress overview").set_defaults(fn=cmd_status)
+    sub.add_parser("map", help="campaign map").set_defaults(fn=cmd_map)
+    sub.add_parser("reset", help="rebuild the current mission's fleet").set_defaults(fn=cmd_reset)
+    p_sol = sub.add_parser("solution", help="reference solution (after passing)")
+    p_sol.add_argument("mission", nargs="?", help="mission id, e.g. act1-02 (default: last passed)")
+    p_sol.set_defaults(fn=cmd_solution)
+    sub.add_parser("env", help="show fleet connection details").set_defaults(fn=cmd_env)
+    sub.add_parser("doctor", help="diagnose the installation").set_defaults(fn=cmd_doctor)
+    p_nuke = sub.add_parser("nuke", help="remove everything except your workspace")
+    p_nuke.add_argument("--yes", action="store_true")
+    p_nuke.set_defaults(fn=cmd_nuke)
+
+    args = parser.parse_args()
+    if not getattr(args, "fn", None):
+        parser.print_help()
+        sys.exit(0)
+    try:
+        args.fn(args)
+    except KeyboardInterrupt:
+        ui.info("\n[dim]interrupted[/]")
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

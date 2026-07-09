@@ -1,0 +1,251 @@
+id: act4-01
+act: 4
+n: 1
+title: "The Great Refactor"
+concept: "Roles: structure by convention (tasks/handlers/templates/defaults), reuse"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — monday, 09:15
+  >
+  > **dana:** week 4. your ~/nimbus is now 9 playbooks, 3 of which install
+  > nginx their own way. it works, but it's a junk drawer, and junk drawers
+  > don't survive teams. alice tried to reuse your web setup friday and
+  > gave up — her words — "somewhere between act2 and act3".
+  >
+  > **carol:** seconded. I want `web server` to be a THING I can point at
+  > hosts. one thing. with its config inside it.
+  >
+  > **dana:** so today: extract everything web-tier into a **role** called
+  > `nimbus_web`. structure is convention — get the directories right and
+  > ansible finds everything by itself. then `site.yml` at the top of the
+  > repo becomes embarrassingly short.
+
+  **Roles** are Ansible's unit of reuse: a directory bundle of tasks +
+  handlers + templates + defaults that you apply to hosts as one word.
+
+explainer: |
+  **A role** is a directory with magic subdirectory names. For `nimbus_web`:
+
+  ```
+  ~/nimbus/
+  ├── site.yml               # top-level playbook (this is the whole point)
+  ├── inventory.yml
+  ├── group_vars/ host_vars/
+  └── roles/
+      └── nimbus_web/
+          ├── tasks/main.yml      # the task list (no 'tasks:' header — just the list)
+          ├── handlers/main.yml   # handlers, same deal
+          ├── templates/          # template src now resolves HERE automatically
+          │   ├── index.html.j2
+          │   └── nimbus-tuning.conf.j2
+          └── defaults/main.yml   # default variables (next mission's star)
+  ```
+
+  Each `main.yml` contains just its list — e.g. `tasks/main.yml` starts
+  directly with `- name: …`. No play header, no `hosts:`; roles don't know
+  or care which hosts they'll meet. That's the playbook's job:
+
+  ```yaml
+  # site.yml
+  - name: Web tier
+    hosts: web
+    become: true
+    roles:
+      - nimbus_web
+  ```
+
+  Things the structure buys you, free:
+  - `template: src: index.html.j2` — bare filename; the role's own
+    `templates/` is searched first. Same for `files/` with copy.
+  - `notify: Reload nginx` finds the role's own handlers.
+  - The role travels: tar it, git it, share it with alice — it carries its
+    templates and handlers inside.
+
+  Where do roles live? Next to the playbook in `roles/` (why site.yml sits
+  at the repo root). Later missions add configured paths and Galaxy.
+
+  Migration discipline (resist improving while moving!): copy tasks from
+  your act2/act3 playbooks into `tasks/main.yml`, handlers into
+  `handlers/main.yml`, move the two .j2 files, fix template src paths to
+  bare names. Behavior identical, layout professional.
+
+objectives:
+  - "Create `roles/nimbus_web/` with the four parts: tasks (nginx installed + running/enabled, landing page template, tuning drop-in template + notify), handlers (validate + reload chain), templates (both .j2 from act3), defaults (start it with `nimbus_keepalive_multiplier: 250` and use the var in the tuning template)"
+  - "`~/nimbus/site.yml`: web play = hosts, become, and the role. Nothing else"
+  - "It must actually converge the fleet (fresh containers again!) and re-run at changed=0"
+  - "`ansible-playbook site.yml -i inventory.yml --list-tasks` shows tasks prefixed `nimbus_web :` — proof the role wires in"
+
+hints:
+  - "Build the tree first: mkdir -p roles/nimbus_web/{tasks,handlers,templates,defaults}. Then move content: act3/website.yml's tasks → tasks/main.yml (drop the play header, unindent to a bare list), handlers → handlers/main.yml, cp act3/templates/*.j2 → templates/. Template src becomes just 'index.html.j2'."
+  - "Common failures: 'role nimbus_web was not found' → site.yml isn't at the repo root next to roles/; 'could not find template' → src still says templates/… (should be bare); handler not found → it stayed in the old playbook. Use the multiplier default in the template as {{ ansible_facts['processor_vcpus'] * nimbus_keepalive_multiplier }}."
+  - |
+    tasks/main.yml starts like this (note: a bare list, no play):
+    ```yaml
+    ---
+    - name: Nginx present
+      ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+
+    - name: Nginx up
+      ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+    - name: Landing page
+      ansible.builtin.template:
+        src: index.html.j2
+        dest: /var/www/html/index.html
+    # …tuning template task with notify: Reload nginx
+    ```
+    And defaults/main.yml: `nimbus_keepalive_multiplier: 250`
+
+checks:
+  - id: role-structure
+    desc: "roles/nimbus_web has tasks, handlers, templates, defaults"
+    type: local_command
+    cmd: "test -f roles/nimbus_web/tasks/main.yml && test -f roles/nimbus_web/handlers/main.yml && test -f roles/nimbus_web/defaults/main.yml && ls roles/nimbus_web/templates/*.j2 >/dev/null"
+    expect: {rc: 0}
+    fail: "dana: the role tree is incomplete — I expect tasks/main.yml, handlers/main.yml, defaults/main.yml and templates/*.j2 under roles/nimbus_web/. The names ARE the API."
+  - id: site-uses-role
+    desc: "site.yml applies the role (tasks show as 'nimbus_web : …')"
+    type: local_command
+    cmd: "ansible-playbook -i inventory.yml site.yml --list-tasks"
+    expect: {rc: 0, stdout_contains: "nimbus_web :"}
+    fail: "dana: --list-tasks doesn't show nimbus_web-prefixed tasks. site.yml needs a roles: section — if you pasted the tasks back in literally, that's the junk drawer with extra steps."
+  - id: site-is-short
+    desc: "site.yml stays declarative (no inline task soup)"
+    type: local_command
+    cmd: "grep -c 'ansible.builtin' site.yml; test $? -eq 1"
+    expect: {rc: 0}
+    fail: "dana: site.yml contains raw module tasks. Top-level playbooks ASSIGN roles; they don't do the plumbing themselves."
+  - id: fleet-converged
+    desc: "the role actually built the web tier (pages served, per host)"
+    type: dynamic_file_contains
+    hosts: [web01, web02]
+    path: /var/www/html/index.html
+    pairs:
+      - {shell: "hostname", template: "You reached {out}"}
+    fail: "dana: a web box isn't serving its own landing page. The refactor must preserve behavior — run site.yml for real, not just --list-tasks."
+  - id: default-var-used
+    desc: "the tuning config is computed via the role default"
+    type: dynamic_file_contains
+    hosts: [web01, web02]
+    path: /etc/nginx/conf.d/nimbus.conf
+    pairs:
+      - {shell: "echo $(( $(nproc) * 250 ))", template: "keepalive_requests {out};"}
+    fail: "dana: keepalive_requests isn't cpus × the default multiplier (250). The template should use nimbus_keepalive_multiplier from defaults/main.yml — hardcoded 250 defeats next mission before it starts."
+  - id: idempotent
+    desc: "site.yml re-runs clean through the role"
+    type: playbook_idempotent
+    playbook: "site.yml"
+    inventory: "inventory.yml"
+    fail: "dana: role-ified but not idempotent means something changed in translation — usually a template src now rendering differently or a service task that lost its enabled flag."
+
+solution: |
+  ```
+  roles/nimbus_web/
+  ├── defaults/main.yml     →  nimbus_keepalive_multiplier: 250
+  ├── handlers/main.yml     →  the validate+reload pair (listen: Reload nginx)
+  ├── templates/index.html.j2, nimbus-tuning.conf.j2
+  └── tasks/main.yml:
+  ```
+  ```yaml
+  ---
+  - name: Nginx present
+    ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+
+  - name: Nginx up
+    ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+  - name: Landing page
+    ansible.builtin.template:
+      src: index.html.j2
+      dest: /var/www/html/index.html
+
+  - name: Tuning drop-in
+    ansible.builtin.template:
+      src: nimbus-tuning.conf.j2
+      dest: /etc/nginx/conf.d/nimbus.conf
+    notify: Reload nginx
+  ```
+  …with the template's computed line now reading
+  `keepalive_requests {{ ansible_facts['processor_vcpus'] * nimbus_keepalive_multiplier }};`
+
+  `site.yml`:
+  ```yaml
+  ---
+  - name: Web tier
+    hosts: web
+    become: true
+    roles:
+      - nimbus_web
+  ```
+
+  **Commentary.** Nothing new *runs* — that's the point of a refactor. What
+  changed is the unit of thought: "web server" is now a noun in your
+  codebase. Alice can `roles: [nimbus_web]` without reading its insides;
+  carol can audit its insides without caring who uses it. The convention
+  over configuration trade (magic dir names ↔ zero wiring) is the same
+  bet Rails made, and it pays off the same way: everyone's repo looks alike.
+
+debrief: |
+  > **alice:** used nimbus_web for my staging box in one line. ONE LINE.
+  > I didn't read a single act2 file. this is what I wanted friday.
+  >
+  > **dana:** the junk drawer is now a toolbox with LABELS. next: those
+  > defaults you stubbed — time to make one role serve many masters.
+
+  What you learned: role anatomy, convention-driven lookup (templates,
+  handlers), roles: in plays, and refactor-without-improving discipline.
+
+autoplay:
+  files:
+    roles/nimbus_web/defaults/main.yml: |
+      nimbus_keepalive_multiplier: 250
+    roles/nimbus_web/handlers/main.yml: |
+      ---
+      - name: Validate nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload nginx
+
+      - name: Reload nginx service
+        ansible.builtin.service:
+          name: nginx
+          state: reloaded
+        listen: Reload nginx
+    roles/nimbus_web/templates/index.html.j2: |
+      <html><body>
+      <h1>You reached {{ inventory_hostname }}</h1>
+      <p>serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</p>
+      </body></html>
+    roles/nimbus_web/templates/nimbus-tuning.conf.j2: |
+      # {{ ansible_managed }}
+      server_tokens off;
+      client_max_body_size 1m;
+      keepalive_requests {{ ansible_facts['processor_vcpus'] * nimbus_keepalive_multiplier }};
+    roles/nimbus_web/tasks/main.yml: |
+      ---
+      - name: Nginx present
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+
+      - name: Nginx up
+        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+      - name: Landing page
+        ansible.builtin.template:
+          src: index.html.j2
+          dest: /var/www/html/index.html
+
+      - name: Tuning drop-in
+        ansible.builtin.template:
+          src: nimbus-tuning.conf.j2
+          dest: /etc/nginx/conf.d/nimbus.conf
+        notify: Reload nginx
+    site.yml: |
+      ---
+      - name: Web tier
+        hosts: web
+        become: true
+        roles:
+          - nimbus_web
+  commands:
+    - "ansible-playbook -i inventory.yml site.yml"

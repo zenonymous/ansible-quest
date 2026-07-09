@@ -1,0 +1,206 @@
+id: act2-01
+act: 2
+n: 1
+title: "The Runbook Becomes a Playbook"
+concept: "Playbook anatomy: plays, tasks, modules, become; apt + service modules"
+hosts: [web01, db01]
+
+workspace_files:
+  legacy/RUNBOOK.txt: |
+    NIMBUS DEPLOY RUNBOOK v0.3 (Gerald, 2 yrs ago)
+    ==============================================
+    HOW TO SET UP A WEB SERVER (do NOT skip steps!!)
+    1. ssh into the box (ask me for the password)
+    2. sudo apt-get update   (IMPORTANT: if it fails, try again)
+    3. sudo apt-get install nginx
+    4. sudo systemctl start nginx
+    5. check it started. if not, start it again harder
+    6. ALSO enable it or it won't survive reboot (forgot this on web01
+       once, website was down all weekend, do not tell priya)
+    7. update this file if anything changed (nobody ever has)
+
+briefing: |
+  > **#ops-fires** — 09:31
+  >
+  > **dana:** morning. as threatened: Gerald's deploy runbook. I put a copy in
+  > `~/nimbus/legacy/RUNBOOK.txt`. read it. breathe. don't scream, marcus is
+  > on a call.
+  >
+  > **you:** "start it again harder"???
+  >
+  > **dana:** web01 needs to be rebuilt as a proper web server TODAY (don't
+  > ask what happened to it overnight — the important thing is that the
+  > beeping has stopped). I want the runbook replaced by something that
+  > *executes*. a playbook. steps 2 through 6, as code, in the repo.
+
+  Write your first **playbook**: `~/nimbus/act2/webserver.yml`. nginx
+  installed, running, and enabled on the `web` group — reproducibly.
+
+explainer: |
+  **A playbook** is a YAML file of **plays**; a play binds a group of hosts
+  to a list of **tasks**; each task calls one module with arguments. It's
+  the ad-hoc commands you already know, given a permanent home:
+
+  ```yaml
+  ---
+  - name: Set up something              # ← a PLAY
+    hosts: web                          #   targets an inventory group
+    become: true                        #   sudo for every task in the play
+    tasks:
+      - name: Install a package        # ← a TASK (always name your tasks)
+        ansible.builtin.apt:            #   the module
+          name: htop                    #   module args as YAML, not key=val
+          state: present
+  ```
+
+  Run it with:
+  ```bash
+  ansible-playbook -i inventory.ini act2/webserver.yml
+  ```
+
+  New things to notice:
+  - `ansible.builtin.apt` is the module's full name — same `apt` module,
+    fully qualified. Modern style always uses the full name; you'll see why
+    when collections arrive in Act 4.
+  - Module args go as an indented YAML map (`name: nginx`), no more
+    `key=value` cramming.
+  - `become: true` at play level = every task escalates (this play is all
+    root work; per-task `become` also exists).
+  - Output shows each task as `ok` (already true) or `changed` (did work) —
+    per host.
+
+  Today's second module: **`service`** — `name:`, `state: started`, and
+  `enabled: yes` (start at boot — Gerald's step 6, the weekend-ruiner).
+  "Started" means *running now*; "enabled" means *survives a reboot*.
+  They're independent axes and you almost always want both.
+
+objectives:
+  - "Create `~/nimbus/act2/webserver.yml`: one play targeting the `web` group with `become: true`"
+  - "Task 1: apt cache updated and `nginx` present (one apt task can do both)"
+  - "Task 2: nginx service started AND enabled"
+  - "Every task has a `name:` — playbooks are documentation that runs"
+  - "Run it with `ansible-playbook -i inventory.ini act2/webserver.yml` until green, then run it again and compare the two recaps"
+
+hints:
+  - "Skeleton: `- hosts: web` / `become: true` / `tasks:` with two tasks. The apt module takes name, state and update_cache; the service module takes name, state, enabled. `ansible-doc apt` and `ansible-doc service` have copy-pasteable examples at the bottom."
+  - "If the run fails on 'Missing sudo password' you forgot become: true. If apt fails to find nginx you forgot update_cache: yes (fresh boxes have empty package lists). If YAML explodes, check indentation — tasks are a LIST, so each starts with a dash."
+  - |
+    The first task, complete — the service task follows the same pattern:
+    ```yaml
+    ---
+    - name: Nimbus web servers
+      hosts: web
+      become: true
+      tasks:
+        - name: Install nginx
+          ansible.builtin.apt:
+            name: nginx
+            state: present
+            update_cache: yes
+    ```
+
+checks:
+  - id: playbook-exists
+    desc: "act2/webserver.yml exists in the workspace"
+    type: local_file_exists
+    path: "act2/webserver.yml"
+    fail: "dana: I don't see act2/webserver.yml in ~/nimbus. The runbook doesn't retire until its replacement is in the repo."
+  - id: nginx-installed
+    desc: "nginx is installed on web01"
+    type: pkg
+    host: web01
+    pkg: nginx
+    fail: "dana: nginx isn't installed on web01. Did the playbook actually run green? Read the task output — apt without update_cache on a fresh box is the usual suspect."
+  - id: nginx-running
+    desc: "nginx is running on web01"
+    type: service_active
+    host: web01
+    service: nginx
+    fail: "dana: nginx is installed but not running on web01. Gerald's step 4 exists as a service task with state: started."
+  - id: nginx-enabled
+    desc: "nginx is enabled (survives reboot) on web01"
+    type: service_enabled
+    host: web01
+    service: nginx
+    fail: "dana: nginx won't survive a reboot — enabled: yes is missing. This is the EXACT mistake that ruined Gerald's weekend. It's in the runbook. Step 6. With the shame note."
+  - id: nginx-serves
+    desc: "web01 answers HTTP on port 80"
+    type: http
+    host: web01
+    url: "http://127.0.0.1/"
+    status: 200
+    fail: "dana: nginx claims to run but port 80 isn't serving a 200. Check `systemctl status nginx` output via an ad-hoc command — you have the tools now."
+  - id: playbook-idempotent
+    desc: "second run changes nothing (changed=0)"
+    type: playbook_idempotent
+    playbook: "act2/webserver.yml"
+    inventory: "inventory.ini"
+    fail: "dana: your playbook still reports changes on the second run. A converged system should re-run clean. If it's the apt task: update_cache is allowed to say 'ok' — look at which task says changed and ask 'did the STATE actually change?'"
+
+solution: |
+  `~/nimbus/act2/webserver.yml`:
+  ```yaml
+  ---
+  - name: Nimbus web servers
+    hosts: web
+    become: true
+    tasks:
+      - name: Install nginx
+        ansible.builtin.apt:
+          name: nginx
+          state: present
+          update_cache: yes
+
+      - name: Ensure nginx is running and enabled
+        ansible.builtin.service:
+          name: nginx
+          state: started
+          enabled: yes
+  ```
+
+  ```bash
+  ansible-playbook -i inventory.ini act2/webserver.yml   # changed=2
+  ansible-playbook -i inventory.ini act2/webserver.yml   # changed=0  ← the point
+  ```
+
+  **Commentary.** Compare this to RUNBOOK.txt line by line: "try again" is
+  gone (modules retry-safe by design), "start it again harder" is gone
+  (`state: started` is a fact, not an action), and step 6's weekend disaster
+  is one YAML line. The playbook isn't a transcript of commands — it's a
+  *description of a world*, and ansible-playbook is the thing that makes the
+  world match. Note `update_cache: yes` reports ok/changed based on cache
+  freshness, not packages — apt handles that correctly for idempotence.
+
+debrief: |
+  > **dana:** webserver.yml ran green twice in a row with changed=0 the
+  > second time. do you understand what that means? it means I can run it
+  > AT ANY TIME, POINTED AT ANYTHING, and nothing explodes unless it NEEDED
+  > to explode.
+  >
+  > **dana:** I printed RUNBOOK.txt and ceremonially fed it to the shredder.
+  > morale is up 40%.
+
+  What you learned: play = hosts + become + tasks; apt and service modules;
+  started vs enabled; and the recap line `changed=0` as proof of convergence.
+
+autoplay:
+  files:
+    act2/webserver.yml: |
+      ---
+      - name: Nimbus web servers
+        hosts: web
+        become: true
+        tasks:
+          - name: Install nginx
+            ansible.builtin.apt:
+              name: nginx
+              state: present
+              update_cache: yes
+
+          - name: Ensure nginx is running and enabled
+            ansible.builtin.service:
+              name: nginx
+              state: started
+              enabled: yes
+  commands:
+    - "ansible-playbook -i inventory.ini act2/webserver.yml"

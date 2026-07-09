@@ -1,0 +1,248 @@
+id: act5-02
+act: 5
+n: 2
+title: "The Fleet Finds Itself"
+concept: "Dynamic inventory: a script that asks the infrastructure what exists"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 09:03
+  >
+  > **priya:** THE SERVERS ARE HERE. web03 and lb01, racked and humming!
+  >
+  > **dana:** and, right on cue, this morning's incident: alice deployed to
+  > "all production" and web03 got NOTHING, because "all production" means
+  > "whatever the yaml file remembered". the file is already lying to us
+  > and the fleet is five boxes old.
+  >
+  > **carol:** the platform KNOWS what's running. our boxes carry labels —
+  > `quest.host`, `quest.groups` — ask the Docker daemon like it's an API,
+  > because it is one. cloud folks do this against EC2; our cloud is
+  > localhost.
+  >
+  > **dana:** so: a **dynamic inventory script**. executable, speaks
+  > Ansible's JSON protocol, discovers everything, groups included. the
+  > yaml file retires from fleet duty today.
+
+  Write `~/nimbus/inventory/nimbus_docker.py`: your containers ARE the
+  inventory. New hosts appear in ansible the moment they exist.
+
+explainer: |
+  **The protocol.** A dynamic inventory is any executable that answers:
+
+  - `--list` → a JSON object: group names mapping to `{"hosts": [...]}`,
+    plus a `_meta.hostvars` dict with per-host variables:
+
+  ```json
+  {
+    "web": {"hosts": ["web01", "web02", "web03"]},
+    "production": {"children": ["web", "db", "loadbalancers"]},
+    "_meta": {"hostvars": {"web01": {"ansible_port": 2201, "ansible_host": "127.0.0.1"}}},
+    "all": {"vars": {"ansible_user": "deploy"}}
+  }
+  ```
+
+  - `--host <name>` → that host's vars (legacy; with `_meta` present it's
+    never called — return `{}` for politeness).
+
+  Ansible treats the script's *output* exactly like a parsed yaml
+  inventory: `ansible-playbook -i inventory/nimbus_docker.py site.yml`.
+
+  **Your data source.** Every fleet container carries labels and a
+  published SSH port. Two useful CLI shapes (both emit clean JSON):
+
+  ```bash
+  docker ps --filter label=quest.managed=true --format '{{json .}}'
+  docker inspect <name>   # .Config.Labels, .NetworkSettings.Ports
+  ```
+
+  The script's job is pure translation: for each container, hostname from
+  the `quest.host` label, groups from `quest.groups` (comma-separated),
+  `ansible_host=127.0.0.1`, `ansible_port` from the published port for
+  22/tcp, and shared connection vars under `all.vars` (user, key file).
+  Python's `subprocess` + `json` and ~40 lines get you there.
+
+  **Trust rule for dynamic inventories:** the source of truth is whatever
+  *actually provisions machines*. Labels on real infrastructure beat a
+  file some human promised to update. When web04 arrives, your script
+  already knows.
+
+objectives:
+  - "Executable `~/nimbus/inventory/nimbus_docker.py` (shebang + chmod +x) speaking the protocol: `--list` with `_meta.hostvars`, `--host` returning `{}`"
+  - "It discovers ALL FIVE running boxes with correct ports, builds groups from the `quest.groups` labels (web, db, loadbalancers, production), and ships `ansible_user`/key under `all.vars`"
+  - "`ansible all -i inventory/nimbus_docker.py -m ping` → five pongs, including the two boxes no yaml file has ever heard of"
+  - "Sanity-inspect it like any inventory: `ansible-inventory -i inventory/nimbus_docker.py --graph`"
+
+hints:
+  - "Skeleton: run `docker ps --filter label=quest.managed=true --format '{{json .}}'` via subprocess, json.loads each line. Labels come as a comma-string in the Ports/Labels fields — `docker inspect $(docker ps -q ...)` is easier: one call, full JSON, labels as a dict, ports under NetworkSettings.Ports['22/tcp'][0].HostPort."
+  - "Build a dict: for each container, name = labels['quest.host']; for each g in labels['quest.groups'].split(','): inv.setdefault(g, {'hosts': []})['hosts'].append(name). Then _meta.hostvars[name] = {'ansible_host': '127.0.0.1', 'ansible_port': int(port)}. Print json.dumps of it when sys.argv[1] == '--list'. Test the script alone first: ./inventory/nimbus_docker.py --list | python3 -m json.tool"
+  - |
+    A working core (fill in argv handling and the key path):
+    ```python
+    #!/usr/bin/env python3
+    import json, subprocess, sys
+    ids = subprocess.run(["docker","ps","-q","--filter","label=quest.managed=true"],
+                         capture_output=True, text=True).stdout.split()
+    data = json.loads(subprocess.run(["docker","inspect"]+ids,
+                         capture_output=True, text=True).stdout) if ids else []
+    inv = {"_meta": {"hostvars": {}},
+           "all": {"vars": {"ansible_user": "deploy",
+                            "ansible_ssh_private_key_file": "~/.ansible-quest/keys/id_ed25519"}}}
+    for c in data:
+        labels = c["Config"]["Labels"]
+        name = labels["quest.host"]
+        port = int(c["NetworkSettings"]["Ports"]["22/tcp"][0]["HostPort"])
+        for g in labels["quest.groups"].split(","):
+            inv.setdefault(g, {"hosts": []})["hosts"].append(name)
+        inv["_meta"]["hostvars"][name] = {"ansible_host": "127.0.0.1", "ansible_port": port}
+    print(json.dumps(inv if "--list" in sys.argv else {}))
+    ```
+
+checks:
+  - id: script-executable
+    desc: "the script exists and is executable"
+    type: local_command
+    cmd: "test -x inventory/nimbus_docker.py"
+    expect: {rc: 0}
+    fail: "carol: inventory/nimbus_docker.py is missing or not chmod +x. Ansible runs inventory scripts as programs — no exec bit, no inventory."
+  - id: list-protocol
+    desc: "--list emits valid JSON with _meta and all five hosts"
+    type: local_command
+    cmd: "./inventory/nimbus_docker.py --list | python3 -c 'import sys,json; d=json.load(sys.stdin); assert \"_meta\" in d and \"hostvars\" in d[\"_meta\"]; hv=d[\"_meta\"][\"hostvars\"]; missing=[h for h in [\"web01\",\"web02\",\"web03\",\"db01\",\"lb01\"] if h not in hv]; assert not missing, f\"missing {missing}\"; print(\"ok\")'"
+    expect: {rc: 0, stdout_contains: "ok"}
+    fail: "carol: --list output is invalid JSON, lacks _meta.hostvars, or doesn't discover all five boxes. Run it by hand piped through python3 -m json.tool and look."
+  - id: groups-from-labels
+    desc: "groups web/db/loadbalancers materialize from labels"
+    type: local_command
+    cmd: "ansible-inventory -i inventory/nimbus_docker.py --graph"
+    expect: {rc: 0, stdout_contains: ["@web", "@db", "@loadbalancers", "web03", "lb01"]}
+    fail: "dana: the graph is missing groups or members. The quest.groups label is a comma-separated list — every entry becomes a group. Split, don't assume one."
+  - id: five-pongs
+    desc: "the whole discovered fleet pongs — including the newborns"
+    type: ansible_ping
+    inventory: "inventory/nimbus_docker.py"
+    pattern: all
+    fail: "dana: ping through the script fails somewhere. If web03/lb01 are unreachable, the ansible_port mapping is wrong — inspect NetworkSettings.Ports, don't guess arithmetic. If ALL fail, all.vars probably lost the user/key."
+  - id: host-flag-polite
+    desc: "--host answers politely (empty JSON)"
+    type: local_command
+    cmd: "./inventory/nimbus_docker.py --host web01 | python3 -c 'import sys,json; json.load(sys.stdin); print(\"ok\")'"
+    expect: {rc: 0, stdout_contains: "ok"}
+    fail: "carol: --host should emit valid JSON (empty {} is fine since _meta covers hostvars). Yours emits nothing or noise, and some tools DO call it."
+
+solution: |
+  `~/nimbus/inventory/nimbus_docker.py` (chmod +x):
+  ```python
+  #!/usr/bin/env python3
+  """Nimbus dynamic inventory: the Docker daemon is the source of truth."""
+  import json
+  import subprocess
+  import sys
+
+  def containers():
+      ids = subprocess.run(
+          ["docker", "ps", "-q", "--filter", "label=quest.managed=true"],
+          capture_output=True, text=True, check=True).stdout.split()
+      if not ids:
+          return []
+      return json.loads(subprocess.run(
+          ["docker", "inspect"] + ids,
+          capture_output=True, text=True, check=True).stdout)
+
+  def build():
+      inv = {
+          "_meta": {"hostvars": {}},
+          "all": {"vars": {
+              "ansible_user": "deploy",
+              "ansible_ssh_private_key_file": "~/.ansible-quest/keys/id_ed25519",
+          }},
+      }
+      for c in containers():
+          labels = c["Config"]["Labels"]
+          name = labels["quest.host"]
+          port = int(c["NetworkSettings"]["Ports"]["22/tcp"][0]["HostPort"])
+          for group in labels["quest.groups"].split(","):
+              inv.setdefault(group, {"hosts": []})["hosts"].append(name)
+          inv["_meta"]["hostvars"][name] = {
+              "ansible_host": "127.0.0.1", "ansible_port": port}
+      return inv
+
+  if __name__ == "__main__":
+      if "--list" in sys.argv:
+          print(json.dumps(build(), indent=2))
+      else:
+          print(json.dumps({}))
+  ```
+
+  ```bash
+  chmod +x inventory/nimbus_docker.py
+  ansible-inventory -i inventory/nimbus_docker.py --graph
+  ansible all -i inventory/nimbus_docker.py -m ping    # five pongs
+  ```
+
+  **Commentary.** Read what you just deleted: the whole category of "we
+  forgot to update the inventory" incidents. The daemon that RUNS the
+  machines now answers the question "what machines are there?" — no human
+  in the loop, no drift possible. This is precisely how the AWS/GCP/Azure
+  inventory plugins work against cloud APIs; you built the mechanism once
+  by hand so those will never be magic to you. Speaking of plugins —
+  writing raw scripts has a modern successor, and that's tomorrow.
+
+debrief: |
+  > **alice:** re-ran my deploy against the script inventory. web03 got
+  > everything. nothing was forgotten because nothing COULD be forgotten.
+  >
+  > **dana:** inventory.yml, you served honorably. you're now a historical
+  > document.
+  >
+  > **carol:** (already reading plugin docs) you know there's a config-file
+  > way to do this without maintaining code, right? no? tomorrow then.
+
+  What you learned: the --list/_meta protocol, infrastructure-as-source-
+  of-truth, labels → groups, and why cloud inventories are all dynamic.
+
+autoplay:
+  files:
+    inventory/nimbus_docker.py: |
+      #!/usr/bin/env python3
+      """Nimbus dynamic inventory: the Docker daemon is the source of truth."""
+      import json
+      import subprocess
+      import sys
+
+      def containers():
+          ids = subprocess.run(
+              ["docker", "ps", "-q", "--filter", "label=quest.managed=true"],
+              capture_output=True, text=True, check=True).stdout.split()
+          if not ids:
+              return []
+          return json.loads(subprocess.run(
+              ["docker", "inspect"] + ids,
+              capture_output=True, text=True, check=True).stdout)
+
+      def build():
+          inv = {
+              "_meta": {"hostvars": {}},
+              "all": {"vars": {
+                  "ansible_user": "deploy",
+                  "ansible_ssh_private_key_file": "~/.ansible-quest/keys/id_ed25519",
+              }},
+          }
+          for c in containers():
+              labels = c["Config"]["Labels"]
+              name = labels["quest.host"]
+              port = int(c["NetworkSettings"]["Ports"]["22/tcp"][0]["HostPort"])
+              for group in labels["quest.groups"].split(","):
+                  inv.setdefault(group, {"hosts": []})["hosts"].append(name)
+              inv["_meta"]["hostvars"][name] = {
+                  "ansible_host": "127.0.0.1", "ansible_port": port}
+          return inv
+
+      if __name__ == "__main__":
+          if "--list" in sys.argv:
+              print(json.dumps(build(), indent=2))
+          else:
+              print(json.dumps({}))
+  commands:
+    - "chmod +x inventory/nimbus_docker.py"
+    - "ansible all -i inventory/nimbus_docker.py -m ping"

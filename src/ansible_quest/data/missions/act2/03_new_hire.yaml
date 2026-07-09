@@ -1,0 +1,262 @@
+id: act2-03
+act: 2
+n: 3
+title: "The New Hire Gets a Login"
+concept: "user module, managed sudoers with validate=, file permissions as policy"
+hosts: [web01, db01]
+
+workspace_files:
+  keys/marcus.pub: |
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGVudGlyZWx5ZmFrZWtleWZvcnRoZXF1ZXN0 marcus@nimbus
+  legacy/how-gerald-made-accounts.txt: |
+    account creation procedure (gerald):
+    1. useradd on whatever boxes seem relevant
+    2. passwd, tell them the password on slack (DELETE THE MESSAGE after!!)
+    3. usermod -aG sudo   <- EVERYONE gets sudo, less tickets that way
+    4. some boxes have the account, some don't. keeps things interesting
+
+briefing: |
+  > **#ops-fires** — 14:03
+  >
+  > **marcus:** IT update: I still don't have my own account on the servers,
+  > I've been using a password Gerald slacked me in 2023
+  >
+  > **dana:** the message he told you to delete.
+  >
+  > **marcus:** the very same
+  >
+  > **dana:** ok. new hire: marcus gets a proper account TODAY, on both
+  > production boxes, identically. his public key is in `~/nimbus/keys/`.
+  > and his sudo is scoped to running `htop` — he uses it to "watch the
+  > processes vibe", his words — and NOTHING else. Gerald's account notes
+  > are in legacy/ if you need a cautionary tale.
+
+  One playbook: `~/nimbus/act2/onboard.yml`. A user is more than a line in
+  /etc/passwd: account + group + key + scoped sudo, all declared, all
+  idempotent, identical on every production box.
+
+explainer: |
+  **The `user` module** declares accounts as state, like everything else:
+
+  ```yaml
+  - name: Marcus's account
+    ansible.builtin.user:
+      name: marcus
+      shell: /bin/bash
+      groups: devs          # supplementary groups
+      append: yes           # ADD to groups, don't replace the list
+  ```
+
+  Companion modules for the full picture:
+  - **`group`** — the `devs` group has to exist before a user can join it
+    (task order inside a play is top-to-bottom, and it matters);
+  - **`ansible.posix.authorized_key`** exists for keys, but we haven't done
+    collections yet — today use `copy` with `src=` (its other mode: instead
+    of `content=`, ship a local file) to place `~/.ssh/authorized_keys`.
+    SSH is picky: dir `0700`, file `0600`, both owned by the user, or the
+    key is silently ignored;
+  - **sudoers**: a file dropped in `/etc/sudoers.d/`, mode `0440`. One bad
+    character in a sudoers file can lock EVERYONE out of sudo on that box.
+    The `copy` module has a safety net for exactly this:
+
+  ```yaml
+  ansible.builtin.copy:
+    content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+    dest: /etc/sudoers.d/marcus
+    mode: "0440"
+    validate: "visudo -cf %s"   # syntax-check BEFORE installing
+  ```
+
+  `validate:` runs the checker against the staged file (`%s`); if it fails,
+  the real file is never touched. That one line is the difference between
+  "typo in code review" and "driving to the datacenter".
+
+objectives:
+  - "`~/nimbus/act2/onboard.yml` on the `production` group (both boxes get identical state — use your inventory.yml hierarchy!)"
+  - "Group `devs` exists; user `marcus` exists with shell `/bin/bash`, member of `devs` (appended, not replacing)"
+  - "Marcus's public key (from `~/nimbus/keys/marcus.pub`) installed as his `authorized_keys` — dir 0700, file 0600, owned by marcus"
+  - "Sudoers drop-in `/etc/sudoers.d/marcus`: htop only, NOPASSWD, mode 0440, with `validate:`"
+  - "Idempotent, obviously — that's just table stakes now"
+
+hints:
+  - "Task order: group → user → .ssh directory (file module, owner/group/mode) → authorized_keys (copy with src: keys/marcus.pub — relative paths resolve from the playbook's dir, so ../keys/marcus.pub from act2/) → sudoers (copy with content, mode, validate)."
+  - "The 'production' pattern only exists in inventory.yml (that's where you built the hierarchy), so run with -i inventory.yml. If the user task fails with 'group devs does not exist', your group task runs too late or not at all. If sudo -l shows marcus can do ALL, your sudoers line pattern is wrong — the command list comes after NOPASSWD:."
+  - |
+    The two tricky tasks:
+    ```yaml
+    - name: Marcus's key
+      ansible.builtin.copy:
+        src: ../keys/marcus.pub
+        dest: /home/marcus/.ssh/authorized_keys
+        owner: marcus
+        group: marcus
+        mode: "0600"
+
+    - name: Scoped sudo — htop and nothing else
+      ansible.builtin.copy:
+        content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+        dest: /etc/sudoers.d/marcus
+        mode: "0440"
+        validate: "visudo -cf %s"
+    ```
+
+checks:
+  - id: playbook-exists
+    desc: "act2/onboard.yml exists"
+    type: local_file_exists
+    path: "act2/onboard.yml"
+    fail: "dana: no act2/onboard.yml. Marcus remains a ghost haunting Gerald's old password."
+  - id: marcus-user
+    desc: "user marcus exists with bash shell on both boxes"
+    type: user
+    hosts: [web01, db01]
+    user: marcus
+    shell: /bin/bash
+    fail: "dana: marcus doesn't exist (or has no proper shell) on at least one production box. 'Some boxes have the account, some don't' was Gerald's system. We don't keep it."
+  - id: marcus-devs
+    desc: "marcus is in the devs group"
+    type: user_in_group
+    hosts: [web01, db01]
+    user: marcus
+    group: devs
+    fail: "dana: marcus isn't in devs. Remember groups: + append: yes on the user module — and the group must exist first."
+  - id: key-perms
+    desc: "authorized_keys installed, 0600, owned by marcus"
+    type: file_stat
+    hosts: [web01, db01]
+    path: /home/marcus/.ssh/authorized_keys
+    mode: "600"
+    owner: marcus
+    fail: "dana: marcus's authorized_keys is missing or has wrong perms/owner on a box. sshd silently ignores keys with sloppy permissions — 'silently' as in 'marcus files a ticket'."
+  - id: key-content
+    desc: "the key file contains marcus's actual key"
+    type: file_contains
+    hosts: [web01, db01]
+    path: /home/marcus/.ssh/authorized_keys
+    pattern: "marcus@nimbus"
+    fail: "dana: authorized_keys exists but doesn't contain the key from keys/marcus.pub. Did copy pick up the right src?"
+  - id: sudoers-valid
+    desc: "sudoers drop-in exists, 0440, and visudo approves"
+    type: command
+    hosts: [web01, db01]
+    cmd: "stat -c '%a' /etc/sudoers.d/marcus | grep -qx 440 && visudo -cf /etc/sudoers.d/marcus"
+    expect: {rc: 0}
+    fail: "dana: /etc/sudoers.d/marcus is missing, has wrong mode (0440!), or visudo rejects it. If you wrote it without validate:, add it — today it saves marcus, someday it saves YOU."
+  - id: sudo-scoped
+    desc: "marcus may sudo htop — and ONLY htop"
+    type: command
+    hosts: [web01, db01]
+    cmd: "sudo -l -U marcus"
+    expect: {rc: 0, stdout_contains: "/usr/bin/htop", stdout_not_regex: "\\(ALL(\\s*:\\s*ALL)?\\)\\s*(NOPASSWD:\\s*)?ALL"}
+    fail: "dana: sudo -l for marcus is wrong — either htop isn't granted or he has ALL. Marcus with unrestricted root is how we get incident 35."
+  - id: idempotent
+    desc: "onboarding re-runs clean (changed=0)"
+    type: playbook_idempotent
+    playbook: "act2/onboard.yml"
+    inventory: "inventory.yml"
+    fail: "dana: second run isn't clean. Classic culprit: a user task without append: yes, or a file task fighting the user module over ownership. Read which task changed."
+
+solution: |
+  `~/nimbus/act2/onboard.yml`:
+  ```yaml
+  ---
+  - name: Onboard marcus properly
+    hosts: production
+    become: true
+    tasks:
+      - name: Devs group
+        ansible.builtin.group:
+          name: devs
+          state: present
+
+      - name: Marcus's account
+        ansible.builtin.user:
+          name: marcus
+          shell: /bin/bash
+          groups: devs
+          append: yes
+
+      - name: His .ssh directory
+        ansible.builtin.file:
+          path: /home/marcus/.ssh
+          state: directory
+          owner: marcus
+          group: marcus
+          mode: "0700"
+
+      - name: His public key
+        ansible.builtin.copy:
+          src: ../keys/marcus.pub
+          dest: /home/marcus/.ssh/authorized_keys
+          owner: marcus
+          group: marcus
+          mode: "0600"
+
+      - name: Scoped sudo — htop and nothing else
+        ansible.builtin.copy:
+          content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+          dest: /etc/sudoers.d/marcus
+          mode: "0440"
+          validate: "visudo -cf %s"
+  ```
+
+  **Commentary.** Every fragile step of Gerald's procedure became a declared
+  fact: no password to slack (key auth), no "whatever boxes seem relevant"
+  (the `production` group decides), no blanket sudo (one command, checked by
+  `visudo` before it can brick anything). When marcus leaves for a beach
+  like Gerald someday, offboarding is `state: absent` on two tasks.
+
+debrief: |
+  > **marcus:** I'M IN. and I tried `sudo vim` and it said no?? but htop
+  > works?? it's like the server knows me personally
+  >
+  > **dana:** it knows a five-task playbook. which, unlike Gerald's memory,
+  > is in git and survives beach-related departures.
+
+  What you learned: user/group modules, key hygiene (0700/0600), and
+  `validate:` — pre-flight checks for files that can lock you out.
+
+autoplay:
+  files:
+    act2/onboard.yml: |
+      ---
+      - name: Onboard marcus properly
+        hosts: production
+        become: true
+        tasks:
+          - name: Devs group
+            ansible.builtin.group:
+              name: devs
+              state: present
+
+          - name: Marcus's account
+            ansible.builtin.user:
+              name: marcus
+              shell: /bin/bash
+              groups: devs
+              append: yes
+
+          - name: His .ssh directory
+            ansible.builtin.file:
+              path: /home/marcus/.ssh
+              state: directory
+              owner: marcus
+              group: marcus
+              mode: "0700"
+
+          - name: His public key
+            ansible.builtin.copy:
+              src: ../keys/marcus.pub
+              dest: /home/marcus/.ssh/authorized_keys
+              owner: marcus
+              group: marcus
+              mode: "0600"
+
+          - name: Scoped sudo — htop and nothing else
+            ansible.builtin.copy:
+              content: "marcus ALL=(ALL) NOPASSWD: /usr/bin/htop\n"
+              dest: /etc/sudoers.d/marcus
+              mode: "0440"
+              validate: "visudo -cf %s"
+  commands:
+    - "ansible-playbook -i inventory.yml act2/onboard.yml"

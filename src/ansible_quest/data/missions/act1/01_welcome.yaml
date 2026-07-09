@@ -1,0 +1,134 @@
+id: act1-01
+act: 1
+n: 1
+title: "Welcome to the Dumpster Fire"
+concept: "What Ansible is — agentless automation over SSH; control node vs managed nodes"
+hosts: [web01]
+
+briefing: |
+  > **#ops-fires** — 09:02
+  >
+  > **dana (ops lead):** morning! you must be the new hire. welcome to Nimbus.
+  > quick orientation: Gerald left 3 weeks ago. Gerald was "the server guy".
+  > everything Gerald knew left with Gerald.
+  >
+  > **dana:** the good news: I already installed Ansible on your workstation
+  > (the *control node*). the bad news: literally everything else.
+  >
+  > **marcus (frontend):** hey is web01 supposed to make a beeping noise
+
+  Dana wants you to do two things today: prove your tools work, and go look at
+  **web01** with your own eyes — the old way, over SSH — so you appreciate what
+  we're about to automate away. Leave a marker file so she knows you were there.
+
+explainer: |
+  **What Ansible actually is.** Ansible is an automation tool that runs on ONE
+  machine (your **control node**) and configures OTHER machines (**managed
+  nodes**) over plain SSH. There is *nothing to install on the servers* —
+  no agent, no daemon. If you can SSH to a box and it has Python, Ansible can
+  manage it.
+
+  You describe the state you want ("nginx installed and running"), Ansible
+  connects and makes it so. Contrast with a shell script, which describes
+  *steps* and happily runs them twice, half-way, or on the wrong box.
+
+  Two commands to meet today:
+
+  ```bash
+  ansible --version        # confirms the control node is set up
+  ansible localhost -m ping  # runs the 'ping' MODULE against localhost
+  ```
+
+  `ping` here is not ICMP — it's an Ansible **module** that logs in and checks
+  it can execute Python on the target. It answers `"pong"` if the plumbing works.
+
+  **Your fleet is containers, but treat them as servers.** Each one runs sshd
+  and systemd and listens on a port on 127.0.0.1. Because missions rebuild
+  them constantly, their SSH host keys change — for *manual* SSH poking, use:
+
+  ```bash
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i ~/.ansible-quest/keys/id_ed25519 -p 2201 deploy@127.0.0.1
+  ```
+
+objectives:
+  - "Run `ansible --version` on the control node (your terminal) and read what it tells you"
+  - "Run `ansible localhost -m ping` and get a green `\"pong\"`"
+  - "SSH into web01 by hand (port 2201, user `deploy`, the quest key) and create the file `~/i-was-here.txt` — the last file you will ever create by hand at this company"
+  - "While you're in there: `sudo whoami` — confirm you have root. Then log out."
+
+hints:
+  - "Two of the objectives happen on your own terminal, no SSH needed. For the third, `quest env` prints the exact SSH port, user, and key path for every host in the fleet."
+  - "The connection recipe is in the explainer: `ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ansible-quest/keys/id_ed25519 -p 2201 deploy@127.0.0.1`. Once you're in, `touch` creates an empty file in your home directory."
+  - |
+    Full sequence, minus the last command:
+    ```bash
+    ansible --version
+    ansible localhost -m ping
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -i ~/.ansible-quest/keys/id_ed25519 -p 2201 deploy@127.0.0.1
+    # now you have a shell ON web01 — create i-was-here.txt in the home dir
+    ```
+
+checks:
+  - id: ansible-installed
+    desc: "Ansible is installed on the control node"
+    type: local_command
+    cmd: "ansible --version"
+    expect: {rc: 0, stdout_contains: "core"}
+    fail: "dana: `ansible --version` doesn't work on your workstation. Did setup.sh finish? Try `quest doctor`."
+  - id: localhost-pong
+    desc: "ansible can ping localhost (module plumbing works)"
+    type: local_command
+    cmd: "ansible localhost -m ping"
+    expect: {rc: 0, stdout_contains: "pong"}
+    fail: "dana: `ansible localhost -m ping` should answer pong. If it errors, read the message — Ansible's errors are wordy but honest."
+  - id: marker-file
+    desc: "you visited web01 over SSH and left ~/i-was-here.txt"
+    type: file_exists
+    host: web01
+    path: /home/deploy/i-was-here.txt
+    fail: "dana: I checked web01 — no i-was-here.txt in deploy's home dir. Did you actually SSH in? Port 2201, user deploy, the quest key. `quest env` has the full recipe."
+  - id: marker-owner
+    desc: "the marker file belongs to deploy (you logged in as a normal user)"
+    type: file_stat
+    host: web01
+    path: /home/deploy/i-was-here.txt
+    owner: deploy
+    fail: "dana: i-was-here.txt exists but root owns it. You were supposed to log in as `deploy` and touch it as yourself — that's the whole point of the exercise."
+
+solution: |
+  ```bash
+  # 1. Control node sanity
+  ansible --version          # note the 'core' version and the config file path
+  ansible localhost -m ping  # localhost | SUCCESS => { "ping": "pong" }
+
+  # 2. The old way — one last manual SSH
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i ~/.ansible-quest/keys/id_ed25519 -p 2201 deploy@127.0.0.1
+  touch ~/i-was-here.txt
+  sudo whoami   # root — passwordless sudo, which Ansible will use later
+  exit
+  ```
+
+  **Commentary.** Nothing Ansible-ish happened on web01 — and that's the
+  lesson. Everything Ansible will ever do to that box goes over exactly this
+  SSH connection, as exactly this user, escalating with exactly that sudo.
+  Ansible is not magic; it's SSH with a state machine on top.
+
+debrief: |
+  > **dana:** marker file confirmed. congrats on your first and *final* manual
+  > server visit. from here on, if you're typing commands inside a server,
+  > something has gone wrong.
+  >
+  > **dana:** tomorrow: I give you the list of every box we own. all five of
+  > them. try not to laugh at the hostnames, Gerald named them.
+
+  What you learned: Ansible = control node + SSH + modules, no agents.
+  `ping` proves the whole chain (SSH, auth, Python on the target) works.
+
+autoplay:
+  commands:
+    - "ansible --version"
+    - "ansible localhost -m ping"
+    - "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $QUEST_KEY -p 2201 deploy@127.0.0.1 'touch ~/i-was-here.txt && sudo whoami'"

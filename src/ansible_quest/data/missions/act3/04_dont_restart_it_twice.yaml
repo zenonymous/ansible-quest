@@ -1,0 +1,250 @@
+id: act3-04
+act: 3
+n: 4
+title: "Don't Restart It Twice"
+concept: "Handlers and notify — reacting to change exactly once, at the end"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 14:31
+  >
+  > **carol:** found why the site blips every deploy. SOMEBODY (gestures at
+  > history) put `systemctl restart nginx` at the end of every config
+  > script. every run. changed or not. the users get a tiny outage as a
+  > little treat.
+  >
+  > **dana:** new hire, this is the itch from your sshd playbook — today we
+  > scratch it. carol wants two nginx config changes fleet-wide: hide the
+  > version banner (`server_tokens off`) and cap request bodies at 1m
+  > (`client_max_body_size`). deploy them so nginx reloads ONLY when a
+  > config actually changed. re-running the playbook on a converged fleet
+  > must not touch the service at ALL.
+  >
+  > **carol:** and validate the config before it lands. I've seen this
+  > movie. it ends with nginx refusing to boot at 2am.
+
+  Enter **handlers**: tasks that run only when notified, once, at the end.
+
+explainer: |
+  **The problem, precisely.** "Config change requires reload" is true, but a
+  bare `service: state=restarted` task can't see whether change happened —
+  it's an action bolted onto a state system, firing every run.
+
+  **Handlers** fix the direction of causality. A handler is a task that runs
+  *only if some task that notified it reported `changed`*:
+
+  ```yaml
+    tasks:
+      - name: Nginx tuning
+        ansible.builtin.copy:
+          src: nimbus.conf
+          dest: /etc/nginx/conf.d/nimbus.conf
+          validate: "nginx -t -c /etc/nginx/nginx.conf"  # (see below)
+        notify: Reload nginx        # ← by the handler's NAME
+
+    handlers:                        # ← sibling of tasks:, same play
+      - name: Reload nginx
+        ansible.builtin.service:
+          name: nginx
+          state: reloaded
+  ```
+
+  Semantics worth memorizing:
+  - notified handlers run **at the end of the play**, not immediately —
+    so ten config tasks notifying one handler = **one** reload (dedup!);
+  - task reports `ok` (no change) → handler silently doesn't run;
+  - `reloaded` vs `restarted`: reload = re-read config without dropping
+    connections (nginx supports it; prefer it when the service does).
+
+  **On validation:** you know `validate:` from sudoers. For nginx there's a
+  subtlety — `nginx -t` checks the *whole* config tree, not a lone staged
+  file, so the honest pattern is: put the config in place, and let a
+  **pre-reload check task** or the handler's own failure protect you.
+  Simplest robust version: a `command: nginx -t` task right before the
+  notify-ing copy… still racy. Today do it the way most real shops do:
+  drop-in file + `nginx -t` as a handler *chained before* the reload:
+
+  ```yaml
+    handlers:
+      - name: Validate nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload nginx        # both handlers answer one notify
+      - name: Reload nginx service
+        ansible.builtin.service: {name: nginx, state: reloaded}
+        listen: Reload nginx
+  ```
+
+  `listen:` lets several handlers subscribe to one notification name, in
+  file order — validate first, reload second, and a failed validation
+  aborts before the reload. (`changed_when: false` marks the check task as
+  never-a-change; full story in Act 6.)
+
+objectives:
+  - "`~/nimbus/act3/nginx-tuning.yml` on `web`: a drop-in `/etc/nginx/conf.d/nimbus.conf` containing `server_tokens off;` and `client_max_body_size 1m;`"
+  - "The config task `notify`s; handlers run `nginx -t` then reload (use `listen:` to chain, or a single reload handler if you prefer — but the reload must be handler-driven)"
+  - "Run once: config lands, handler fires. Run again: changed=0 AND no handler ran — read the output and confirm both"
+  - "Prove the effect: response headers say `Server: nginx` with no version number"
+
+hints:
+  - "Structure: one copy task (content: | with the two directives) with notify: <handler name>, plus a handlers: section at play level. Make sure nginx is installed/running first — fresh fleet! Re-run your act2 site.yml or fold an apt+service task into this play before the config task."
+  - "Handler 'never fires': the notify string must EXACTLY match the handler's name (or its listen: value). Handler 'fires every run': your copy content isn't stable — trailing whitespace or missing final newline. Check headers with: curl -sI http://127.0.0.1:8081/ | grep -i '^server:'"
+  - |
+    The core pair:
+    ```yaml
+    tasks:
+      - name: Nimbus nginx tuning
+        ansible.builtin.copy:
+          content: |
+            server_tokens off;
+            client_max_body_size 1m;
+          dest: /etc/nginx/conf.d/nimbus.conf
+        notify: Reload nginx
+
+    handlers:
+      - name: Validate nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload nginx
+      - name: Reload nginx service
+        ansible.builtin.service:
+          name: nginx
+          state: reloaded
+        listen: Reload nginx
+    ```
+
+checks:
+  - id: playbook-exists
+    desc: "act3/nginx-tuning.yml exists"
+    type: local_file_exists
+    path: "act3/nginx-tuning.yml"
+    fail: "carol: no act3/nginx-tuning.yml. the users continue receiving their little treat."
+  - id: uses-handlers
+    desc: "the reload is handler-driven (notify + handlers)"
+    type: local_command
+    cmd: "grep -q 'notify:' act3/nginx-tuning.yml && grep -q 'handlers:' act3/nginx-tuning.yml"
+    expect: {rc: 0}
+    fail: "carol: I don't see notify:/handlers: in there. A restart task in the tasks list is exactly the movie I refused to rewatch."
+  - id: dropin-live
+    desc: "the drop-in is live on both web boxes"
+    type: file_contains
+    hosts: [web01, web02]
+    path: /etc/nginx/conf.d/nimbus.conf
+    patterns: ["server_tokens off;", "client_max_body_size 1m;"]
+    fail: "carol: /etc/nginx/conf.d/nimbus.conf is missing a directive (or missing entirely) on a web box."
+  - id: nginx-happy
+    desc: "nginx validates and is running with the new config"
+    type: command
+    hosts: [web01, web02]
+    cmd: "nginx -t && systemctl is-active nginx"
+    expect: {rc: 0}
+    fail: "carol: nginx -t fails or nginx is down. this is the 2am movie. `quest reset` if you've wedged it, and put the validation handler BEFORE the reload."
+  - id: version-hidden
+    desc: "Server header hides the version on both web boxes"
+    type: http
+    hosts: [web01, web02]
+    url: "http://127.0.0.1/"
+    header_regex: "(?i)^server:\\s*nginx\\s*$"
+    header_not_regex: "(?i)^server:\\s*nginx/\\d"
+    fail: "carol: the Server: header still leaks a version number. server_tokens off isn't being served — config not landed, or nginx never reloaded (handler never notified?)."
+  - id: idempotent-no-reload
+    desc: "converged re-run: changed=0, handlers silent"
+    type: playbook_idempotent
+    playbook: "act3/nginx-tuning.yml"
+    inventory: "inventory.yml"
+    fail: "carol: second run still changes something — which means the handler still fires — which means users still get treats. Find the unstable task; it's usually whitespace in the copy content."
+
+solution: |
+  `~/nimbus/act3/nginx-tuning.yml`:
+  ```yaml
+  ---
+  - name: Nginx tuning with polite reloads
+    hosts: web
+    become: true
+    tasks:
+      - name: Nginx present
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+
+      - name: Nginx running and enabled
+        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+      - name: Nimbus tuning drop-in
+        ansible.builtin.copy:
+          content: |
+            server_tokens off;
+            client_max_body_size 1m;
+          dest: /etc/nginx/conf.d/nimbus.conf
+        notify: Reload nginx
+
+    handlers:
+      - name: Validate nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload nginx
+
+      - name: Reload nginx service
+        ansible.builtin.service:
+          name: nginx
+          state: reloaded
+        listen: Reload nginx
+  ```
+
+  ```bash
+  ansible-playbook -i inventory.yml act3/nginx-tuning.yml  # RUNNING HANDLER appears
+  ansible-playbook -i inventory.yml act3/nginx-tuning.yml  # changed=0, no handler
+  curl -sI http://127.0.0.1:8081/ | grep -i '^server:'     # Server: nginx (no version)
+  ```
+
+  **Commentary.** Handlers close the loop your sshd playbook left open:
+  *change detection drives service action.* The deduplication matters as
+  much as the gating — in Act 4 your nginx role will have several config
+  tasks all notifying one handler, and a full role run still reloads once.
+  That is the difference between "automation that owns a service" and
+  "cron job that kicks a service".
+
+debrief: |
+  > **carol:** deployed to both web boxes twice. one reload total, zero
+  > reloads the second time, version header gone. I've updated my assessment
+  > of this company from "haunted" to "recovering".
+  >
+  > **dana:** we take it. next: those "artisanal" configs — carol means the
+  > nginx sites Gerald wrote per-machine, by hand, with different typos.
+
+  What you learned: notify → handlers, end-of-play once-only semantics,
+  listen: chains, reload vs restart.
+
+autoplay:
+  files:
+    act3/nginx-tuning.yml: |
+      ---
+      - name: Nginx tuning with polite reloads
+        hosts: web
+        become: true
+        tasks:
+          - name: Nginx present
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+
+          - name: Nginx running and enabled
+            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+          - name: Nimbus tuning drop-in
+            ansible.builtin.copy:
+              content: |
+                server_tokens off;
+                client_max_body_size 1m;
+              dest: /etc/nginx/conf.d/nimbus.conf
+            notify: Reload nginx
+
+        handlers:
+          - name: Validate nginx config
+            ansible.builtin.command: nginx -t
+            changed_when: false
+            listen: Reload nginx
+
+          - name: Reload nginx service
+            ansible.builtin.service:
+              name: nginx
+              state: reloaded
+            listen: Reload nginx
+  commands:
+    - "ansible-playbook -i inventory.yml act3/nginx-tuning.yml"

@@ -1,0 +1,278 @@
+id: act6-01
+act: 6
+n: 1
+title: "When Things Go Sideways"
+concept: "block/rescue/always, failed_when, changed_when — engineering for failure"
+hosts: [web01, web02, web03, db01, lb01]
+
+setup:
+  - host: web01
+    cmd: &deploy_script |
+      mkdir -p /opt/nimbus/bin /opt/nimbus/app /var/www/html
+      cat > /opt/nimbus/bin/deploy-app <<'EOF'
+      #!/bin/bash
+      # nimbus release tool (vendor-supplied, do not modify)
+      if [ -f /opt/nimbus/.quarantine ]; then
+        echo "FATAL: release config corrupt on $(hostname) (see ticket NIM-341)"
+        exit 0   # yes, it exits 0 on fatal errors. vendors.
+      fi
+      echo "v2.1.0" > /opt/nimbus/app/CURRENT
+      echo "DEPLOYED v2.1.0 on $(hostname)"
+      EOF
+      chmod +x /opt/nimbus/bin/deploy-app
+  - host: web02
+    cmd: *deploy_script
+  - host: web03
+    cmd: *deploy_script
+  - host: web02
+    cmd: "touch /opt/nimbus/.quarantine"
+
+briefing: |
+  > **#ops-fires** — monday, 09:00 sharp
+  >
+  > **dana:** welcome to act 6. as promised, I've sabotaged a web box. one
+  > of them will fail today's app deploy — I won't say which, because prod
+  > never says which either.
+  >
+  > **dana:** the deploy uses the vendor's release tool,
+  > `/opt/nimbus/bin/deploy-app` (already on the web boxes). two charming
+  > facts: it prints `FATAL: …` on failure but **exits 0 anyway** — vendors!
+  > — and it prints `DEPLOYED …` on success.
+  >
+  > **carol:** your requirements, as production would state them: the play
+  > must NOT die when a box fails. the sick box gets an incident report at
+  > `/var/log/nimbus/incident.log` and keeps serving its old version.
+  > healthy boxes deploy normally. and EVERY box, sick or not, gets an
+  > audit line at `/opt/nimbus/last-deploy-attempt`. the play ends green.
+
+  Today Ansible's error model becomes yours: **failed_when** (define
+  failure), **changed_when** (define change), **block/rescue/always**
+  (define what happens next).
+
+explainer: |
+  **Redefining failure and change.** `command`/`shell` tasks judge success
+  by exit code and always claim "changed". Both judgments are overridable
+  with expressions over the registered result:
+
+  ```yaml
+  - name: Vendor deploy (exit codes are lies)
+    ansible.builtin.command: /opt/nimbus/bin/deploy-app
+    register: deploy_out
+    failed_when: "'FATAL' in deploy_out.stdout"      # truth is in the output
+    changed_when: "'DEPLOYED' in deploy_out.stdout"  # change too
+  ```
+
+  You've used `changed_when: false` since Act 3 — this is its general form.
+  `failed_when` can also *forgive*: `failed_when: result.rc not in [0, 2]`
+  for tools with "warning" exit codes.
+
+  **Structured error handling.** A **block** groups tasks; if any fails,
+  its **rescue** runs (for that host only — others proceed normally);
+  **always** runs regardless. try/except/finally for infrastructure:
+
+  ```yaml
+  - block:
+      - name: Deploy
+        ...the risky part...
+    rescue:
+      - name: Write incident report
+        ansible.builtin.copy:
+          content: |
+            host: {{ inventory_hostname }}
+            error: {{ deploy_out.stdout }}
+          dest: /var/log/nimbus/incident.log
+      - name: Verify we still serve the OLD version   # containment, not repair
+        ...
+    always:
+      - name: Audit trail
+        ...runs on healthy and sick alike...
+  ```
+
+  Semantics that matter in prod:
+  - a rescued failure makes the play **green** (rc 0) — the error was
+    *handled*; the recap still counts it under `rescued=`;
+  - the registered var from the failed task is available in rescue —
+    that's how the incident report knows what happened;
+  - rescue failing too → the host is truly failed (ignore-and-hope has
+    limits, correctly);
+  - contrast with `ignore_errors: true` — that's a shrug; rescue is a
+    *plan*. Lint will nag you about ignore_errors for good reason.
+
+objectives:
+  - "Fresh fleet, mature company: converge the base world first (`ansible-playbook site.yml`) so nginx is serving before the drama starts"
+  - "`~/nimbus/act6/deploy.yml` on `web`: run the vendor tool with register + `failed_when` keyed on FATAL + `changed_when` keyed on DEPLOYED"
+  - "Wrap it in a block; rescue writes `/var/log/nimbus/incident.log` (host + the tool's actual output) and asserts nginx is still active (service module — containment); always writes the audit file `/opt/nimbus/last-deploy-attempt` on every box"
+  - "Run it: play ends GREEN, recap shows one host rescued, two changed"
+  - "Verify the blast radius: healthy boxes have `/opt/nimbus/app/CURRENT` = v2.1.0, the sick one doesn't but still serves HTTP and has its incident report"
+
+hints:
+  - "Structure: one block task list containing the command+register+failed_when/changed_when task; rescue: with a copy task (content can use deploy_out.stdout) and a service task (name: nginx, state: started); always: with a copy task for the audit file. Don't forget /var/log/nimbus may not exist on web boxes — a file task inside rescue (or before the block) covers it."
+  - "If the play DIES on the sick box, your failed_when works but there's no rescue: (check indentation — rescue is a sibling of block:, both under the same list item). If NOTHING fails, your failed_when expression never matches — debug: var=deploy_out and look at where FATAL actually appears (stdout, not msg)."
+  - |
+    The skeleton:
+    ```yaml
+    - name: Guarded deploy
+      block:
+        - name: Vendor deploy tool
+          ansible.builtin.command: /opt/nimbus/bin/deploy-app
+          register: deploy_out
+          failed_when: "'FATAL' in deploy_out.stdout"
+          changed_when: "'DEPLOYED' in deploy_out.stdout"
+      rescue:
+        - name: Incident dir
+          ansible.builtin.file: {path: /var/log/nimbus, state: directory, mode: "0755"}
+        - name: Incident report
+          ansible.builtin.copy:
+            content: |
+              host: {{ inventory_hostname }}
+              error: {{ deploy_out.stdout }}
+            dest: /var/log/nimbus/incident.log
+        - name: Containment — still serving?
+          ansible.builtin.service: {name: nginx, state: started}
+      always:
+        - name: Audit trail
+          ansible.builtin.copy:
+            content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
+            dest: /opt/nimbus/last-deploy-attempt
+    ```
+
+checks:
+  - id: playbook-green
+    desc: "the deploy play survives the sabotage (exits 0)"
+    type: local_command
+    cmd: "ansible-playbook act6/deploy.yml"
+    expect: {rc: 0, stdout_contains: "rescued=1"}
+    fail: "dana: either the play dies (no rescue caught it) or nothing needed rescuing (failed_when never fired — the vendor tool LIES with exit 0, remember). I need green with exactly one rescue."
+  - id: healthy-deployed
+    desc: "the healthy boxes got v2.1.0"
+    type: file_contains
+    hosts: [web01, web03]
+    path: /opt/nimbus/app/CURRENT
+    pattern: "v2\\.1\\.0"
+    fail: "dana: a HEALTHY box didn't deploy. The block must still do its job when nothing goes wrong — check the command task itself."
+  - id: sick-contained
+    desc: "the sick box kept its old state but still serves"
+    type: command
+    host: web02
+    cmd: "test ! -f /opt/nimbus/app/CURRENT && systemctl is-active nginx"
+    expect: {rc: 0}
+    fail: "carol: web02 either half-deployed (CURRENT exists — your failed_when fired too LATE?) or nginx is down (containment failed). Sick boxes serve old versions; that's the deal."
+  - id: incident-report
+    desc: "web02's incident report captures the real error"
+    type: file_contains
+    host: web02
+    path: /var/log/nimbus/incident.log
+    patterns: ["web02", "FATAL", "NIM-341"]
+    fail: "carol: /var/log/nimbus/incident.log on web02 is missing or vague. It must contain the host and the tool's ACTUAL output (that's why you registered it) — 'something went wrong' is not a report."
+  - id: audit-everywhere
+    desc: "the always-audit landed on sick and healthy alike"
+    type: file_exists
+    hosts: [web01, web02, web03]
+    path: /opt/nimbus/last-deploy-attempt
+    fail: "dana: the audit file is missing somewhere. always: means ALWAYS — it runs after success AND after rescue. If web02 lacks it, your audit task is inside rescue instead of always."
+  - id: no-shrugs
+    desc: "no ignore_errors shrugs in the playbook"
+    type: local_command
+    cmd: "grep -q 'ignore_errors' act6/deploy.yml; test $? -eq 1"
+    expect: {rc: 0}
+    fail: "carol: I see ignore_errors in there. That's not error HANDLING, that's error IGNORING. block/rescue or nothing."
+
+solution: |
+  `~/nimbus/act6/deploy.yml`:
+  ```yaml
+  ---
+  - name: App deploy with a failure plan
+    hosts: web
+    become: true
+    tasks:
+      - name: Guarded deploy
+        block:
+          - name: Vendor deploy tool (output is truth, exit code is not)
+            ansible.builtin.command: /opt/nimbus/bin/deploy-app
+            register: deploy_out
+            failed_when: "'FATAL' in deploy_out.stdout"
+            changed_when: "'DEPLOYED' in deploy_out.stdout"
+        rescue:
+          - name: Incident dir
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+          - name: Incident report with the real error
+            ansible.builtin.copy:
+              content: |
+                host: {{ inventory_hostname }}
+                error: {{ deploy_out.stdout }}
+              dest: /var/log/nimbus/incident.log
+          - name: Containment — old version must keep serving
+            ansible.builtin.service:
+              name: nginx
+              state: started
+        always:
+          - name: Audit trail
+            ansible.builtin.copy:
+              content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
+              dest: /opt/nimbus/last-deploy-attempt
+  ```
+
+  **Commentary.** The recap line to frame: `web02: ok=… rescued=1 failed=0`.
+  Failure occurred and *the play's contract held anyway* — report filed,
+  service protected, audit complete, exit code green. That's the
+  difference between automation that works when everything works, and
+  automation you can run at 3am. Also savor `failed_when`: the vendor's
+  exit-0-on-FATAL is not even unusual in the wild; defining failure
+  yourself is a survival skill, not a nicety.
+
+debrief: |
+  > **dana:** I sabotaged web02 (sorry, Jeff) and got: green play, honest
+  > recap, incident report with the vendor's exact whining, old version
+  > still serving. this is EXACTLY what I want happening at 3am when I'm
+  > asleep.
+  >
+  > **marcus:** jeff was SICK and nobody told me??
+  >
+  > **carol:** jeff self-reported, marcus. it's in the log. growth.
+  > (I've un-quarantined him — `rm /opt/nimbus/.quarantine` — re-run and
+  > watch all three deploy. or leave it; the report is the artifact.)
+
+  What you learned: failed_when/changed_when define truth; block/rescue/
+  always structure the response; rescued ≠ failed; ignore_errors ≠ a plan.
+
+autoplay:
+  files:
+    act6/deploy.yml: |
+      ---
+      - name: App deploy with a failure plan
+        hosts: web
+        become: true
+        tasks:
+          - name: Guarded deploy
+            block:
+              - name: Vendor deploy tool (output is truth, exit code is not)
+                ansible.builtin.command: /opt/nimbus/bin/deploy-app
+                register: deploy_out
+                failed_when: "'FATAL' in deploy_out.stdout"
+                changed_when: "'DEPLOYED' in deploy_out.stdout"
+            rescue:
+              - name: Incident dir
+                ansible.builtin.file:
+                  path: /var/log/nimbus
+                  state: directory
+                  mode: "0755"
+              - name: Incident report with the real error
+                ansible.builtin.copy:
+                  content: |
+                    host: {{ inventory_hostname }}
+                    error: {{ deploy_out.stdout }}
+                  dest: /var/log/nimbus/incident.log
+              - name: Containment — old version must keep serving
+                ansible.builtin.service:
+                  name: nginx
+                  state: started
+            always:
+              - name: Audit trail
+                ansible.builtin.copy:
+                  content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
+                  dest: /opt/nimbus/last-deploy-attempt
+  commands:
+    - "ansible-playbook site.yml"

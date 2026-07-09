@@ -1,0 +1,279 @@
+id: act6-04
+act: 6
+n: 4
+title: "Trust but Verify"
+concept: "Molecule: test roles in disposable instances — converge, idempotence, verify"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 11:05
+  >
+  > **alice:** confession. I edited nimbus_base last week, "just a comment
+  > fix", and it broke the timezone task for a day. nobody noticed because
+  > nothing TESTS our roles except… production.
+  >
+  > **carol:** right. as of today roles get tests like any other code.
+  > the tool is **molecule**: it spins up a DISPOSABLE instance, applies
+  > your role to it, proves idempotence, runs assertions, and destroys
+  > the evidence. your fleet never sees an untested role again.
+  >
+  > **dana:** start with a role that's pure logic — make a small
+  > `nimbus_motd` role (extract the banner task you've had since act 3)
+  > and give it the full molecule treatment. once the pattern's in your
+  > hands, the bigger roles follow the same shape.
+
+  Today the fleet gets a stunt double.
+
+explainer: |
+  **Molecule** wraps the test lifecycle for a role. Inside the role:
+
+  ```
+  roles/nimbus_motd/
+  ├── defaults/main.yml
+  ├── tasks/main.yml
+  └── molecule/default/
+      ├── molecule.yml     # platform: what instance to create (docker for us)
+      ├── converge.yml     # playbook applying the role to the instance
+      └── verify.yml       # playbook of ASSERTIONS about the result
+  ```
+
+  `molecule test` runs the full sequence: **create** the instance →
+  **converge** (apply role) → **idempotence** (apply again, fail unless
+  changed=0 — your favorite property, now enforced by a robot) →
+  **verify** (assertions) → **destroy**. During development you'll use
+  the loop `molecule converge` (fast, leaves the instance up) →
+  `molecule verify` → `molecule login` (shell into it) far more than the
+  full `test`.
+
+  Our molecule.yml uses the docker driver with the quest base image
+  (it's local and has python — perfect test fodder):
+
+  ```yaml
+  driver:
+    name: docker
+  platforms:
+    - name: molecule-nimbus-motd
+      image: ansible-quest-base:latest
+      pull: false
+      command: sleep infinity     # no systemd needed for a motd role
+      pre_build_image: true
+  provisioner:
+    name: ansible
+  verifier:
+    name: ansible
+  ```
+
+  **verify.yml** is just a playbook — usually `ansible.builtin.stat` /
+  `slurp` + **`ansible.builtin.assert`**:
+
+  ```yaml
+  - name: Verify
+    hosts: all
+    tasks:
+      - name: Read motd
+        ansible.builtin.slurp: {src: /etc/motd}
+        register: motd
+      - name: Banner is what the role promises
+        ansible.builtin.assert:
+          that:
+            - "'Nimbus Labs' in (motd.content | b64decode)"
+  ```
+
+  (`slurp` fetches file content base64-encoded — hence the `b64decode`
+  filter.) Assertions test the role's *contract* — its defaults produce
+  the promised state — the same outcome-not-syntax philosophy as every
+  check that's ever judged you in this game.
+
+objectives:
+  - "Extract `roles/nimbus_motd`: a default `motd_text: \"Nimbus Labs. Managed by Ansible.\"` and one task templating/copying it to `/etc/motd` (mode 0644)"
+  - "Add `molecule/default/` inside the role: molecule.yml (docker driver, quest base image as above), converge.yml (hosts: all, become, the role), verify.yml (slurp + assert on content AND a stat + assert on mode)"
+  - "`molecule test` from the role directory: full lifecycle green — including the idempotence stage"
+  - "Break it on purpose once (edit the default, watch verify fail, revert) — a test you've never seen fail is a rumor, not a test"
+
+hints:
+  - "cd roles/nimbus_motd && molecule test. First failures are usually plumbing: docker driver needs the community.docker collection (add it to requirements.yml + install — act 4 muscle memory) and the 'docker' python package (the quest venv ships it)."
+  - "If create hangs pulling an image, you missed pull: false / pre_build_image: true — the image is LOCAL. If converge can't find the role, run molecule from the role's own directory (molecule resolves the role under test by cwd). If idempotence fails, your task isn't stable — same debugging as always, smaller world."
+  - |
+    verify.yml, complete:
+    ```yaml
+    ---
+    - name: Verify
+      hosts: all
+      become: true
+      tasks:
+        - name: Read motd
+          ansible.builtin.slurp:
+            src: /etc/motd
+          register: motd
+
+        - name: Stat motd
+          ansible.builtin.stat:
+            path: /etc/motd
+          register: motd_stat
+
+        - name: The role's contract holds
+          ansible.builtin.assert:
+            that:
+              - "'Nimbus Labs' in (motd.content | b64decode)"
+              - motd_stat.stat.mode == '0644'
+    ```
+
+checks:
+  - id: role-exists
+    desc: "nimbus_motd role with defaults + task"
+    type: local_command
+    cmd: "test -f roles/nimbus_motd/tasks/main.yml && grep -q 'motd_text' roles/nimbus_motd/defaults/main.yml"
+    expect: {rc: 0}
+    fail: "carol: roles/nimbus_motd needs tasks/main.yml and a motd_text default. Small role, real test — that's the assignment."
+  - id: scenario-complete
+    desc: "molecule scenario has all three files"
+    type: local_command
+    cmd: "test -f roles/nimbus_motd/molecule/default/molecule.yml && test -f roles/nimbus_motd/molecule/default/converge.yml && test -f roles/nimbus_motd/molecule/default/verify.yml"
+    expect: {rc: 0}
+    fail: "carol: molecule/default/ inside the role needs molecule.yml + converge.yml + verify.yml. The scenario IS those three."
+  - id: verify-asserts
+    desc: "verify.yml makes real assertions (content and mode)"
+    type: local_command
+    cmd: "grep -q 'assert' roles/nimbus_motd/molecule/default/verify.yml && grep -q 'slurp' roles/nimbus_motd/molecule/default/verify.yml"
+    expect: {rc: 0}
+    fail: "carol: verify.yml without assert+slurp is a vibe check. Read the file back, assert on its content. Outcomes, not syntax — where have you heard that before."
+  - id: molecule-green
+    desc: "molecule test: full lifecycle passes (this takes a few minutes)"
+    type: local_command
+    cmd: "cd roles/nimbus_motd && molecule test"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: molecule test fails. Its output names the stage — create (driver/collection plumbing), converge (the role is broken), idempotence (unstable task), or verify (contract violated). Each is a different bug; read WHICH."
+
+solution: |
+  `roles/nimbus_motd/defaults/main.yml`:
+  ```yaml
+  motd_text: "Nimbus Labs. Managed by Ansible."
+  ```
+  `roles/nimbus_motd/tasks/main.yml`:
+  ```yaml
+  ---
+  - name: Motd carries the banner
+    ansible.builtin.copy:
+      content: "{{ motd_text }}\n"
+      dest: /etc/motd
+      owner: root
+      group: root
+      mode: "0644"
+  ```
+  `roles/nimbus_motd/molecule/default/molecule.yml`:
+  ```yaml
+  driver:
+    name: docker
+  platforms:
+    - name: molecule-nimbus-motd
+      image: ansible-quest-base:latest
+      pull: false
+      pre_build_image: true
+      command: sleep infinity
+  provisioner:
+    name: ansible
+  verifier:
+    name: ansible
+  ```
+  `converge.yml`:
+  ```yaml
+  ---
+  - name: Converge
+    hosts: all
+    become: true
+    roles:
+      - nimbus_motd
+  ```
+  `verify.yml`: (as in the hint — slurp + stat + assert)
+
+  ```bash
+  cd roles/nimbus_motd
+  molecule test          # create → converge → idempotence → verify → destroy
+  ```
+
+  **Commentary.** Notice whose job each stage does: converge is "does it
+  work", idempotence is Act 2's discipline enforced mechanically, verify
+  is dana-style outcome checking, destroy is why nobody fears running it.
+  The instance is a *stunt double* — same image as prod-ish, zero blast
+  radius. From here, testing bigger roles is the same three files with
+  more assertions (systemd-needing roles use a systemd-enabled platform —
+  the quest image can do that too, with the privileged flags from this
+  very game's compose file). Alice's "just a comment fix" now has a robot
+  bouncer to get past.
+
+debrief: |
+  > **alice:** I re-introduced my breakage on a branch. molecule caught it
+  > in the converge stage before any real box existed. I am FREE. my
+  > comment fixes can be reckless again.
+  >
+  > **carol:** that's… directionally correct, alice.
+  >
+  > **dana:** one mission left. tomorrow morning, conference room, whole
+  > team. bring everything — roles, vault, templates, handlers, the
+  > rolling dance, all of it. we're deploying Nimbus's actual product,
+  > end to end, and nobody touches a server with their hands. nobody.
+
+  What you learned: molecule's lifecycle, converge/verify as dev loop,
+  assertions as role contracts, disposable test instances.
+
+autoplay:
+  files:
+    roles/nimbus_motd/defaults/main.yml: |
+      motd_text: "Nimbus Labs. Managed by Ansible."
+    roles/nimbus_motd/tasks/main.yml: |
+      ---
+      - name: Motd carries the banner
+        ansible.builtin.copy:
+          content: "{{ motd_text }}\n"
+          dest: /etc/motd
+          owner: root
+          group: root
+          mode: "0644"
+    roles/nimbus_motd/molecule/default/molecule.yml: |
+      driver:
+        name: docker
+      platforms:
+        - name: molecule-nimbus-motd
+          image: ansible-quest-base:latest
+          pull: false
+          pre_build_image: true
+          command: sleep infinity
+      provisioner:
+        name: ansible
+      verifier:
+        name: ansible
+    roles/nimbus_motd/molecule/default/converge.yml: |
+      ---
+      - name: Converge
+        hosts: all
+        become: true
+        roles:
+          - nimbus_motd
+    roles/nimbus_motd/molecule/default/verify.yml: |
+      ---
+      - name: Verify
+        hosts: all
+        become: true
+        tasks:
+          - name: Read motd
+            ansible.builtin.slurp:
+              src: /etc/motd
+            register: motd
+
+          - name: Stat motd
+            ansible.builtin.stat:
+              path: /etc/motd
+            register: motd_stat
+
+          - name: The role's contract holds
+            ansible.builtin.assert:
+              that:
+                - "'Nimbus Labs' in (motd.content | b64decode)"
+                - motd_stat.stat.mode == '0644'
+    requirements.yml: |
+      collections:
+        - name: community.general
+        - name: community.docker
+  commands:
+    - "ansible-galaxy collection install -r requirements.yml"

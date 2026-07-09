@@ -1,0 +1,238 @@
+id: act6-02
+act: 6
+n: 2
+title: "Hurry Up and Wait"
+concept: "async/poll and async_status — long tasks in parallel; strategies"
+hosts: [web01, web02, web03, db01, lb01]
+
+setup:
+  - host: web01
+    cmd: &backup_script |
+      mkdir -p /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nightly-backup <<'EOF'
+      #!/bin/bash
+      # nimbus backup job. takes ~10s per box (simulated; the real one takes 40 min)
+      mkdir -p /var/backups/nimbus
+      date +%s > /var/backups/nimbus/start.ts
+      sleep 10
+      echo "backup-$(hostname)-$(date +%Y%m%d)" > /var/backups/nimbus/latest.done
+      echo "BACKUP COMPLETE on $(hostname)"
+      EOF
+      chmod +x /opt/nimbus/bin/nightly-backup
+  - host: web02
+    cmd: *backup_script
+  - host: web03
+    cmd: *backup_script
+  - host: db01
+    cmd: *backup_script
+  - host: lb01
+    cmd: *backup_script
+
+briefing: |
+  > **#ops-fires** — 10:30
+  >
+  > **bob:** so the nightly backup job Gerald left… runs on each box for
+  > 40 minutes. via a cron entry that does them ONE AFTER ANOTHER over
+  > ssh in a for-loop. five boxes. two hundred minutes. the "nightly"
+  > backup finishes at lunch.
+  >
+  > **dana:** and when we ansible-ized it naively last night, same thing —
+  > the play sat on each box's task before moving on. new hire: the boxes
+  > don't need each other for this. all five should back up AT THE SAME
+  > TIME, and the play should WAIT for all of them to finish and verify
+  > success. 200 minutes of wall clock → about 40.
+  >
+  > **carol:** I've swapped in a 10-second simulator at
+  > `/opt/nimbus/bin/nightly-backup` so you can iterate. I will be
+  > CHECKING the start timestamps — if they're 10 seconds apart, you ran
+  > them in a row with extra steps.
+
+  **`async`**: launch a task, don't hold the connection open; **`async_status`**:
+  come back for the result. Parallelism for tasks, not just hosts.
+
+explainer: |
+  **Wait — isn't Ansible already parallel?** Across hosts, yes (`forks`,
+  default 5) — but each TASK holds its SSH connection until done, and the
+  play won't start task N+1 anywhere until task N finished everywhere
+  (that lockstep is the default **linear strategy**). Long tasks make
+  either connections fragile (40-minute SSH sessions…) or humans
+  impatient. Two escape hatches:
+
+  **1. `async` + `poll`** — per-task backgrounding:
+
+  ```yaml
+  - name: Fire the backup and let go
+    ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+    async: 300        # allowed runtime budget (seconds)
+    poll: 0           # 0 = don't wait AT ALL; hand me a job ticket
+    register: backup_job
+  ```
+
+  With `poll: 0` the task returns instantly with a job id; the command
+  keeps running on the target, unsupervised. Then, later in the play,
+  collect:
+
+  ```yaml
+  - name: Wait for the backup to land
+    ansible.builtin.async_status:
+      jid: "{{ backup_job.ansible_job_id }}"
+    register: job
+    until: job.finished          # ← retry-until loop, new friend
+    retries: 60
+    delay: 5                     # check every 5s, up to 60 times
+  ```
+
+  `until/retries/delay` retries a task until the condition holds — useful
+  far beyond async (waiting for ports, APIs, cluster elections).
+  (`poll: 10` is middle ground: keep checking every 10s but don't hold the
+  connection — good for one long task; `poll: 0` + async_status shines
+  when you want to *start everything first*, then wait.)
+
+  **2. Strategies** — play-level scheduling. `strategy: free` lets each
+  host charge through ITS task list at its own pace, no lockstep. Great
+  for independent full-host convergence; wrong when tasks synchronize
+  (your rolling update relied on lockstep!). Today's job needs async, not
+  free — the fire-then-collect shape IS the point — but know both exist:
+  async = parallel *tasks*, free = unsynchronized *hosts*.
+
+objectives:
+  - "`~/nimbus/act6/backup.yml` on ALL five boxes (pattern `all`): fire `/opt/nimbus/bin/nightly-backup` with `async` + `poll: 0`, then collect with `async_status` + `until`"
+  - "Everything succeeds: every box has `/var/backups/nimbus/latest.done` naming itself"
+  - "The parallelism must be REAL: carol's check compares `start.ts` across all five boxes — max spread well under the 10s job length (serial execution physically can't pass)"
+  - "Feel the difference once: time a run with plain `poll: 10` and no poll:0 — still parallel-ish across 5 forks… now imagine 20 boxes and forks=5. async decouples you from forks"
+
+hints:
+  - "Two tasks: (1) command + async: 300 + poll: 0 + register: backup_job, (2) async_status with jid: \"{{ backup_job.ansible_job_id }}\" + register: job + until: job.finished + retries: 60 + delay: 5. Both in one play on hosts: all."
+  - "'ansible_job_id is undefined' → your register name and the jid expression disagree. The collect task failing instantly with 'could not find job' → async dir cleanup or you're collecting on a DIFFERENT host set than you fired on (both tasks: same play, same hosts). If carol says serial: your fire task has poll > 0, so it waits per host before firing the next fork batch."
+  - |
+    The pair, whole:
+    ```yaml
+    - name: Fire backups everywhere, immediately
+      ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+      async: 300
+      poll: 0
+      register: backup_job
+      changed_when: false    # firing is not changing; the collect task tells the truth
+
+    - name: Collect results
+      ansible.builtin.async_status:
+        jid: "{{ backup_job.ansible_job_id }}"
+      register: job
+      until: job.finished
+      retries: 60
+      delay: 5
+    ```
+
+checks:
+  - id: playbook-exists
+    desc: "act6/backup.yml exists with async + async_status"
+    type: local_command
+    cmd: "grep -q 'async:' act6/backup.yml && grep -q 'poll: 0' act6/backup.yml && grep -q 'async_status' act6/backup.yml"
+    expect: {rc: 0}
+    fail: "bob: I need to see async:, poll: 0 and async_status in act6/backup.yml — fire first, collect second. Otherwise it's the for-loop with YAML syntax."
+  - id: backups-complete
+    desc: "every box completed its backup and named itself"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /var/backups/nimbus/latest.done
+    pairs:
+      - {shell: "hostname", template: "backup-{out}-"}
+    fail: "bob: a box has no completed backup (or the wrong host's name in it??). If the play went green but files are missing, you fired with poll: 0 and never COLLECTED — the job may have failed silently. async_status, until finished."
+  - id: parallel-for-real
+    desc: "carol's timestamp audit: all five backups started within a 6s window"
+    type: local_command
+    cmd: |
+      vals=""; for h in web01 web02 web03 db01 lb01; do vals="$vals $(docker exec quest-$h cat /var/backups/nimbus/start.ts)"; done; python3 -c "
+      import sys
+      v = [int(x) for x in '''$vals'''.split()]
+      spread = max(v) - min(v)
+      print(f'start spread across fleet: {spread}s')
+      sys.exit(0 if len(v) == 5 and spread <= 6 else 1)"
+    expect: {rc: 0}
+    fail: "carol: the start timestamps are spread wider than 6 seconds — with a 10-second job, that means boxes waited for each other. poll: 0 on the firing task, collection SEPARATE. (Re-run after fixing; the .ts files record the latest attempt.)"
+  - id: honest-changed
+    desc: "the fire-task doesn't cry wolf (changed_when handled)"
+    type: local_command
+    cmd: "grep -A6 'poll: 0' act6/backup.yml | grep -q 'changed_when'"
+    expect: {rc: 0}
+    fail: "carol: the poll:0 task claims 'changed' for merely LAUNCHING. You learned changed_when in act 3 and it applies to rockets too."
+
+solution: |
+  `~/nimbus/act6/backup.yml`:
+  ```yaml
+  ---
+  - name: Fleet-wide parallel backups
+    hosts: all
+    become: true
+    tasks:
+      - name: Fire backups everywhere, immediately
+        ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+        async: 300
+        poll: 0
+        register: backup_job
+        changed_when: false
+
+      - name: Collect results (this is where failures surface)
+        ansible.builtin.async_status:
+          jid: "{{ backup_job.ansible_job_id }}"
+        register: job
+        until: job.finished
+        retries: 60
+        delay: 5
+  ```
+
+  ```bash
+  time ansible-playbook act6/backup.yml   # ~15s wall clock for 5×10s of work
+  ```
+
+  **Commentary.** The two-task shape is a *scatter-gather*: task 1 scatters
+  five processes in about a second, task 2 gathers and — crucially — is
+  where failure becomes visible and actionable (until: job.finished, then
+  async_status's own success check). Skipping the gather is the classic
+  async sin: green play, no backups, discovery at restore time. Also note
+  what carol's audit really measured: not "did you use the async keyword"
+  but the *observable timing property* the keyword exists to produce.
+  Audit outcomes, not syntax — remember that when you write checks for
+  your own team.
+
+debrief: |
+  > **bob:** 200 minutes of backup now takes 40. the nightly backup is
+  > nightly again. I've told the cron entry it's been replaced. it took
+  > it well.
+  >
+  > **carol:** spread was 1 second. VERIFIED parallel. also the play
+  > failed properly when I broke a box's disk this morning — the collect
+  > task caught it. yes, I've been breaking things while you work. act 6
+  > is like that.
+  >
+  > **dana:** next: Gerald's LAST playbook. carol found it. it's… we'll
+  > let the linter say it.
+
+  What you learned: async/poll:0 + async_status scatter-gather,
+  until/retries/delay, and strategies (linear vs free) as the other
+  parallelism axis.
+
+autoplay:
+  files:
+    act6/backup.yml: |
+      ---
+      - name: Fleet-wide parallel backups
+        hosts: all
+        become: true
+        tasks:
+          - name: Fire backups everywhere, immediately
+            ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+            async: 300
+            poll: 0
+            register: backup_job
+            changed_when: false
+
+          - name: Collect results (this is where failures surface)
+            ansible.builtin.async_status:
+              jid: "{{ backup_job.ansible_job_id }}"
+            register: job
+            until: job.finished
+            retries: 60
+            delay: 5
+  commands:
+    - "ansible-playbook act6/backup.yml"

@@ -1,0 +1,536 @@
+id: act6-05
+act: 6
+n: 5
+title: "Graduation Day"
+concept: "Capstone: roles + vault + templates + handlers + delegation + serial, end to end"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#conference-room** — friday, 09:00. everyone's here. even the plant.
+  >
+  > **priya:** today we ship the actual product. Nimbus is — drumroll —
+  > *status pages as a service*. yes, we're a status page company whose
+  > own status was, until recently, "unknowable". the irony is the brand.
+  >
+  > **dana:** the architecture, on the whiteboard: an **app service** on
+  > every web box (port 8080, answers JSON: which host, which release,
+  > db configured) reading credentials from a root-only env file — the
+  > db password comes from vault, obviously. **lb01** runs nginx,
+  > round-robining port 80 across ALL web backends — the upstream list
+  > must come from the inventory, not from typing. releases roll
+  > **one box at a time** with a health gate, witnessed in the lb log.
+  >
+  > **carol:** acceptance criteria, and I quote from the plan we're all
+  > staring at: hit lb01 twelve times and see all three backends answer;
+  > secret in plaintext nowhere in the repo; every service enabled to
+  > survive reboots; `site.yml` idempotent; witness log audit-clean;
+  > `ansible-lint site.yml` silent. and the rule of the day, priya has
+  > a horn she will honk: **nobody SSHes into anything.**
+  >
+  > **dana:** you've written every piece of this at least once. today you
+  > compose them. take the whole day. make Gerald proud, wherever he is.
+
+  Everything, everywhere, one repo, zero hands.
+
+explainer: |
+  No new concepts today — the mission IS the concept: composition. A map
+  of what you're building, and where you've built each part before:
+
+  ```
+  roles/nimbus_app/      (new role — but every piece is old)
+  ├── defaults/main.yml       app_port: 8080  (4.2: knobs are defaults)
+  ├── templates/
+  │   ├── server.py.j2        tiny python http server; renders host +
+  │   │                       app_release into its JSON  (3.5: templates)
+  │   ├── nimbus-app.service.j2   systemd unit  (plain file, ansible_managed)
+  │   └── app.env.j2          DB_HOST + DB_PASSWORD={{ vaulted var }} (5.1)
+  ├── tasks/main.yml          dirs, 3 templates (env file mode 0600!),
+  │   │                       systemd_service: enabled+started
+  │   └── notify              → restart handler on server.py/unit/env change
+  └── handlers/main.yml       daemon_reload + restart  (3.4: handlers)
+
+  roles/nimbus_lb/       (new role)
+  ├── templates/nimbus-lb.conf.j2   upstream from {% for h in groups['web'] | sort %}
+  │                                  (3.5 loops-in-templates + 3.2 magic vars)
+  └── tasks: nginx present, default site absent, conf installed → reload
+
+  site.yml               gains two plays (web→nimbus_app, loadbalancers→nimbus_lb)
+  group_vars/web/vault.yml    app_db_password (5.1 — note web.yml must
+                              become web/vars.yml when web/ becomes a dir)
+  act6/release.yml       the rolling deploy: serial 1, START/END witness
+                         on lb01, uri health gate on :8080 (5.5 verbatim,
+                         pointed at the app port, gate checks the RELEASE)
+  ```
+
+  Ship v1 with `site.yml` converged fleet-wide, then bump `app_release`
+  to `v2-final` in group_vars and roll it with the release play.
+
+  Deployment details you'd otherwise burn time on:
+  - the fleet shares a network where **container names resolve** — so the
+    lb upstream entries are literally `server web01:8080;` (that's why
+    the upstream template reads from `groups['web']`: inventory in,
+    config out, no IPs typed);
+  - a changed unit file needs `systemd daemon-reload` before restart —
+    the `ansible.builtin.systemd_service` module has `daemon_reload: true`,
+    put it in the handler;
+  - the health gate should assert the NEW release is being served
+    (`return_content: true` + a `failed_when` on the body), otherwise
+    you're health-checking the old version into the witness log;
+  - the vault password for the check run comes from your ansible.cfg —
+    which you set up in 5.1 and haven't thought about since. that's what
+    good plumbing feels like.
+
+objectives:
+  - "Vault: `group_vars/web/vault.yml` (encrypted) with `app_db_password: n1mbus-serieA-db-pw` — the secret appears in NO plaintext repo file (migrate web.yml → web/vars.yml)"
+  - "`roles/nimbus_app`: templated python server (JSON: host/release/db) + env file (0600, vaulted password, DB_HOST=db01) + systemd unit, enabled+started, restart-on-change handlers"
+  - "`roles/nimbus_lb` on lb01: nginx, default site gone, upstream generated from `groups['web']`, reload handler — port 80 round-robins the backends"
+  - "site.yml converges the WHOLE company idempotently; `ansible-lint site.yml` is silent"
+  - "Then: bump `app_release` to `v2-final` and roll it with `act6/release.yml` — serial 1, witness log on lb01, health gate asserting the new release on :8080"
+  - "Nobody SSHes into anything. priya has the horn ready."
+
+hints:
+  - "Build order that avoids yak-stacks: (1) vault + vars migration, (2) nimbus_app role, converge JUST it (limit: ansible-playbook site.yml --limit web), curl a backend on :8080 via an ad-hoc uri task if curious, (3) nimbus_lb role, converge lb01, curl-loop it, (4) lint pass, (5) the rolling release. Test each layer before the next — composition debugging is layer isolation."
+  - "Classic snags: upstream says 502 → app service isn't listening (systemctl status nimbus-app via ad-hoc — is the unit's ExecStart path right?); lb serves the nginx default page → default site still enabled (state: absent the symlink + reload); lint gripes about file modes → every template/copy gets an explicit mode; handler loops daemon_reload → it belongs in the HANDLER, not as its own always-changed task."
+  - |
+    The two trickiest templates:
+    ```jinja
+    {# roles/nimbus_app/templates/server.py.j2 #}
+    #!/usr/bin/env python3
+    # {{ ansible_managed }}
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    BODY = b'{"host": "{{ inventory_hostname }}", "release": "{{ app_release }}", "db": "configured"}'
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(BODY)
+        def log_message(self, *args):
+            pass
+
+    HTTPServer(("0.0.0.0", {{ app_port }}), Handler).serve_forever()
+    ```
+    ```jinja
+    {# roles/nimbus_lb/templates/nimbus-lb.conf.j2 #}
+    # {{ ansible_managed }}
+    upstream nimbus_app {
+    {% for host in groups['web'] | sort %}
+        server {{ host }}:{{ app_port | default(8080) }};
+    {% endfor %}
+    }
+    server {
+        listen 80 default_server;
+        location / {
+            proxy_pass http://nimbus_app;
+        }
+    }
+    ```
+
+checks:
+  - id: roles-exist
+    desc: "both capstone roles exist with the full anatomy"
+    type: local_command
+    cmd: "test -f roles/nimbus_app/tasks/main.yml && test -f roles/nimbus_app/handlers/main.yml && ls roles/nimbus_app/templates/*.j2 >/dev/null && test -f roles/nimbus_lb/tasks/main.yml && ls roles/nimbus_lb/templates/*.j2 >/dev/null"
+    expect: {rc: 0}
+    fail: "dana: role anatomy incomplete (nimbus_app needs tasks/handlers/templates; nimbus_lb needs tasks/templates). The whiteboard is still up."
+  - id: vault-hygiene
+    desc: "the db password lives ONLY in vault ciphertext"
+    type: workspace_scan_absent
+    pattern: "n1mbus-serieA-db-pw"
+    fail: "carol: the capstone secret is in a plaintext repo file. On GRADUATION DAY. Vault it (group_vars/web/vault.yml), scrub the plaintext, breathe."
+  - id: secret-deployed-locked
+    desc: "app.env on every web box: real password, mode 0600, root"
+    type: file_contains
+    hosts: [web01, web02, web03]
+    path: /etc/nimbus/app.env
+    patterns: ["DB_PASSWORD=n1mbus-serieA-db-pw", "DB_HOST=db01"]
+    fail: "dana: /etc/nimbus/app.env is missing or incomplete on a web box — the app reads DB_HOST and DB_PASSWORD from exactly there."
+  - id: secret-file-mode
+    desc: "…and the env file is actually locked down"
+    type: file_stat
+    hosts: [web01, web02, web03]
+    path: /etc/nimbus/app.env
+    mode: "600"
+    owner: root
+    fail: "carol: app.env isn't root:0600 everywhere. The password's whole journey is encrypted-at-rest → ssh → THIS FILE. Don't fumble the last meter."
+  - id: app-services
+    desc: "nimbus-app running AND enabled on all web boxes"
+    type: command
+    hosts: [web01, web02, web03]
+    cmd: "systemctl is-active nimbus-app && systemctl is-enabled nimbus-app"
+    expect: {rc: 0}
+    fail: "dana: nimbus-app isn't running+enabled on a web box. systemd_service module: state started, enabled true — and if the unit changed, daemon_reload in the handler."
+  - id: lb-serves
+    desc: "lb01 answers on port 80 with app JSON (not the nginx default page)"
+    type: http
+    host: lb01
+    url: "http://127.0.0.1/"
+    status: 200
+    contains: "\"release\": \"v2-final\""
+    fail: "dana: lb01:80 isn't serving the app's JSON at v2-final. 502 = backends down or upstream names wrong; default nginx page = default site still enabled; old release = the roll never happened."
+  - id: round-robin
+    desc: "twelve requests through lb01 reach all THREE backends"
+    type: command
+    host: lb01
+    cmd: "for i in $(seq 1 12); do curl -s http://127.0.0.1/; echo; done | grep -o '\"host\": \"[^\"]*\"' | sort -u | wc -l"
+    expect: {rc: 0, stdout_regex: "^3$"}
+    fail: "carol: the lb isn't spreading across all three backends (I count distinct hosts in 12 hits). A missing upstream entry means the template didn't loop over groups['web'] — typed lists strike again."
+  - id: witness-audit
+    desc: "carol's rollout audit: sequential, gated, complete"
+    type: command
+    host: lb01
+    cmd: |
+      python3 - <<'PYEOF'
+      import sys
+      open_host, pairs = None, 0
+      for line in open('/var/log/nimbus/rollout.log'):
+          parts = line.split()
+          if len(parts) < 2 or parts[0] not in ('START', 'END'):
+              continue
+          if parts[0] == 'START':
+              if open_host: print(f"INTERLEAVED: {parts[1]} during {open_host}"); sys.exit(1)
+              open_host = parts[1]
+          else:
+              if open_host != parts[1]: print(f"BAD PAIR: END {parts[1]}"); sys.exit(1)
+              open_host, pairs = None, pairs + 1
+      if open_host: print(f"UNFINISHED: {open_host}"); sys.exit(1)
+      if pairs < 3: print(f"only {pairs} updates witnessed"); sys.exit(1)
+      print("AUDIT CLEAN:", pairs, "sequential gated updates")
+      PYEOF
+    expect: {rc: 0, stdout_contains: "AUDIT CLEAN"}
+    fail: "carol: the witness log on lb01 fails audit (see observed). serial: 1 on the release play, START before, health-gate + END after, all delegated to lb01."
+  - id: site-idempotent
+    desc: "site.yml converges the whole company and re-runs clean"
+    type: playbook_idempotent
+    playbook: "site.yml"
+    timeout: 900
+    fail: "dana: site.yml must own the entire company at changed=0 on re-run. Whichever task fidgets, you've debugged its species before."
+  - id: lint-silent
+    desc: "ansible-lint site.yml has nothing to say"
+    type: local_command
+    cmd: "ansible-lint site.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings — on graduation day we ship clean. It names rule and line; you know this dance."
+
+solution: |
+  The full tree is large — key files (everything else is assembly you've
+  done before):
+
+  `roles/nimbus_app/defaults/main.yml`:
+  ```yaml
+  app_port: 8080
+  ```
+  `roles/nimbus_app/tasks/main.yml`:
+  ```yaml
+  ---
+  - name: App directories
+    ansible.builtin.file:
+      path: "{{ item }}"
+      state: directory
+      mode: "0755"
+    loop: [/opt/nimbus/app, /etc/nimbus]
+
+  - name: App server code
+    ansible.builtin.template:
+      src: server.py.j2
+      dest: /opt/nimbus/app/server.py
+      mode: "0755"
+    notify: Restart nimbus-app
+
+  - name: App credentials (vault-fed)
+    ansible.builtin.template:
+      src: app.env.j2
+      dest: /etc/nimbus/app.env
+      owner: root
+      group: root
+      mode: "0600"
+    notify: Restart nimbus-app
+
+  - name: Systemd unit
+    ansible.builtin.template:
+      src: nimbus-app.service.j2
+      dest: /etc/systemd/system/nimbus-app.service
+      mode: "0644"
+    notify: Restart nimbus-app
+
+  - name: App running and enabled
+    ansible.builtin.systemd_service:
+      name: nimbus-app
+      state: started
+      enabled: true
+  ```
+  `roles/nimbus_app/handlers/main.yml`:
+  ```yaml
+  ---
+  - name: Restart nimbus-app
+    ansible.builtin.systemd_service:
+      name: nimbus-app
+      state: restarted
+      daemon_reload: true
+  ```
+  `app.env.j2`: `DB_HOST=db01` + `DB_PASSWORD={{ app_db_password }}` (+ managed comment)
+  `nimbus-app.service.j2`:
+  ```ini
+  # {{ ansible_managed }}
+  [Unit]
+  Description=Nimbus status-page app
+  After=network.target
+  [Service]
+  EnvironmentFile=/etc/nimbus/app.env
+  ExecStart=/usr/bin/python3 /opt/nimbus/app/server.py
+  Restart=always
+  [Install]
+  WantedBy=multi-user.target
+  ```
+
+  `roles/nimbus_lb/tasks/main.yml`: apt nginx → default site
+  `file: state: absent` (notify reload) → template the upstream conf into
+  `/etc/nginx/sites-enabled/nimbus-lb.conf` (notify reload) → nginx
+  started+enabled. Handlers: the validate+reload chain from act 3.
+
+  `site.yml` (final form): plays for base (production→nimbus_base,
+  nimbus_motd), web (web→nimbus_web, nimbus_app), lb
+  (loadbalancers→nimbus_lb).
+
+  `act6/release.yml`: your act5 rollout.yml with the tasks section
+  replaced by `roles: [nimbus_app]` and the health gate pointed at
+  `http://127.0.0.1:8080/` with `return_content: true` and
+  `failed_when: app_release not in health.content`.
+
+  ```bash
+  ansible-playbook site.yml && ansible-playbook site.yml   # converge, prove changed=0
+  # bump app_release: "v2-final" in group_vars/web/vars.yml
+  ansible-playbook act6/release.yml
+  ansible-lint site.yml
+  ```
+
+  **Commentary — the graduation speech.** Look at what just happened
+  without you SSHing anywhere: an inventory that discovers itself, roles
+  that compose into a company, secrets that were never plaintext,
+  configs computed from the inventory's shape, services that restart
+  exactly when their inputs change, and a release that walked the fleet
+  one box at a time past a health gate, leaving an audit trail on a
+  witness host. Every one of those clauses was a mission. Together
+  they're a *system* — and the system, not any playbook, is what you
+  actually learned to build. Gerald left runbooks. You're leaving a
+  machine that runs the company. 🎓
+
+debrief: |
+  > **priya:** (honking the horn, but celebratorily) TWELVE HITS, THREE
+  > BACKENDS, ZERO HANDS. we're SHIPPING. customers get status pages from
+  > a company whose status is KNOWN.
+  >
+  > **carol:** audit clean. lint silent. vault sealed. changed=0. I have
+  > no notes. I've never had no notes.
+  >
+  > **dana:** new hire. on your first day I watched you SSH into web01 to
+  > touch a file. today you deployed a product to a fleet without
+  > touching anything. that's the whole journey — the hands come OFF the
+  > servers and the knowledge goes INTO the repo.
+  >
+  > **marcus:** jeff says congrats. I checked. `{"host": "web02"}`. he's
+  > proud.
+
+  **Campaign complete.** Run `quest status` and take the victory lap —
+  then go point this at real machines. They're just an inventory now.
+
+autoplay:
+  files:
+    group_vars/web/vars.yml: |
+      banner_text: "Nimbus Labs. Role: web tier."
+      app_release: "v2-final"
+    roles/nimbus_app/defaults/main.yml: |
+      app_port: 8080
+    roles/nimbus_app/templates/server.py.j2: |
+      #!/usr/bin/env python3
+      # {{ ansible_managed }}
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+
+      BODY = b'{"host": "{{ inventory_hostname }}", "release": "{{ app_release }}", "db": "configured"}'
+
+      class Handler(BaseHTTPRequestHandler):
+          def do_GET(self):
+              self.send_response(200)
+              self.send_header("Content-Type", "application/json")
+              self.end_headers()
+              self.wfile.write(BODY)
+
+          def log_message(self, *args):
+              pass
+
+      HTTPServer(("0.0.0.0", {{ app_port }}), Handler).serve_forever()
+    roles/nimbus_app/templates/app.env.j2: |
+      # {{ ansible_managed }}
+      DB_HOST=db01
+      DB_PASSWORD={{ app_db_password }}
+    roles/nimbus_app/templates/nimbus-app.service.j2: |
+      # {{ ansible_managed }}
+      [Unit]
+      Description=Nimbus status-page app
+      After=network.target
+
+      [Service]
+      EnvironmentFile=/etc/nimbus/app.env
+      ExecStart=/usr/bin/python3 /opt/nimbus/app/server.py
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+    roles/nimbus_app/tasks/main.yml: |
+      ---
+      - name: App directories
+        ansible.builtin.file:
+          path: "{{ item }}"
+          state: directory
+          mode: "0755"
+        loop: [/opt/nimbus/app, /etc/nimbus]
+
+      - name: App server code
+        ansible.builtin.template:
+          src: server.py.j2
+          dest: /opt/nimbus/app/server.py
+          mode: "0755"
+        notify: Restart nimbus-app
+
+      - name: App credentials (vault-fed)
+        ansible.builtin.template:
+          src: app.env.j2
+          dest: /etc/nimbus/app.env
+          owner: root
+          group: root
+          mode: "0600"
+        notify: Restart nimbus-app
+
+      - name: Systemd unit
+        ansible.builtin.template:
+          src: nimbus-app.service.j2
+          dest: /etc/systemd/system/nimbus-app.service
+          mode: "0644"
+        notify: Restart nimbus-app
+
+      - name: App running and enabled
+        ansible.builtin.systemd_service:
+          name: nimbus-app
+          state: started
+          enabled: true
+    roles/nimbus_app/handlers/main.yml: |
+      ---
+      - name: Restart nimbus-app
+        ansible.builtin.systemd_service:
+          name: nimbus-app
+          state: restarted
+          daemon_reload: true
+    roles/nimbus_lb/templates/nimbus-lb.conf.j2: |
+      # {{ ansible_managed }}
+      upstream nimbus_app {
+      {% for host in groups['web'] | sort %}
+          server {{ host }}:8080;
+      {% endfor %}
+      }
+      server {
+          listen 80 default_server;
+          location / {
+              proxy_pass http://nimbus_app;
+          }
+      }
+    roles/nimbus_lb/tasks/main.yml: |
+      ---
+      - name: Nginx present
+        ansible.builtin.apt:
+          name: nginx
+          state: present
+          update_cache: true
+
+      - name: Default site gone
+        ansible.builtin.file:
+          path: /etc/nginx/sites-enabled/default
+          state: absent
+        notify: Reload lb nginx
+
+      - name: LB config from inventory
+        ansible.builtin.template:
+          src: nimbus-lb.conf.j2
+          dest: /etc/nginx/sites-enabled/nimbus-lb.conf
+          mode: "0644"
+        notify: Reload lb nginx
+
+      - name: Nginx running and enabled
+        ansible.builtin.service:
+          name: nginx
+          state: started
+          enabled: true
+    roles/nimbus_lb/handlers/main.yml: |
+      ---
+      - name: Validate lb nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload lb nginx
+
+      - name: Reload lb nginx service
+        ansible.builtin.service:
+          name: nginx
+          state: reloaded
+        listen: Reload lb nginx
+    site.yml: |
+      ---
+      - name: Base state
+        hosts: production
+        become: true
+        roles:
+          - nimbus_base
+          - nimbus_motd
+
+      - name: Web tier
+        hosts: web
+        become: true
+        roles:
+          - nimbus_web
+          - nimbus_app
+
+      - name: Load balancer
+        hosts: loadbalancers
+        become: true
+        roles:
+          - nimbus_lb
+    act6/release.yml: |
+      ---
+      - name: Rolling release of the nimbus app
+        hosts: web
+        become: true
+        serial: 1
+        pre_tasks:
+          - name: Witness log directory
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+            delegate_to: lb01
+            run_once: true
+
+          - name: Announce start
+            ansible.builtin.shell: 'echo "START {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+            delegate_to: lb01
+
+        roles:
+          - nimbus_app
+
+        post_tasks:
+          - name: Health gate — the NEW release must be serving
+            ansible.builtin.uri:
+              url: "http://127.0.0.1:8080/"
+              return_content: true
+              status_code: 200
+            register: health
+            failed_when: "app_release not in health.content"
+
+          - name: Announce completion
+            ansible.builtin.shell: 'echo "END {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
+            delegate_to: lb01
+  commands:
+    - "rm -f group_vars/web.yml"
+    - "printf 'app_db_password: n1mbus-serieA-db-pw\\n' > /tmp/.qv2.yml && ansible-vault encrypt --output group_vars/web/vault.yml /tmp/.qv2.yml && rm /tmp/.qv2.yml"
+    - "ansible-playbook site.yml"
+    - "ansible-playbook act6/release.yml"

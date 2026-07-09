@@ -1,0 +1,213 @@
+id: act3-02
+act: 3
+n: 2
+title: "Know Your Fleet"
+concept: "Facts (ansible_facts), using them in tasks, and when: conditionals"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 10:22
+  >
+  > **priya:** customer #2 sent a security questionnaire. 400 rows. one
+  > column is literally "for each server: hostname, OS, OS version, CPU
+  > count". dana says you can generate this in your sleep?
+  >
+  > **dana:** I said *Ansible* can. new hire: every box writes its own spec
+  > sheet to `/opt/nimbus/specsheet.txt` — hostname, distro, version, CPUs —
+  > from data the box itself reports. NO hardcoding; the numbers must come
+  > from the machine, or the questionnaire people will find the one box
+  > where reality drifted and destroy us.
+  >
+  > **dana:** also: db boxes must additionally have `postgresql-client`
+  > installed — customer wants "db tooling on db hosts". ONLY on db hosts.
+  > marcus does not need psql on Jeff.
+
+  Meet **facts** — the data `setup` gathers — used inside tasks, plus
+  **`when:`** to run a task on some hosts and not others.
+
+explainer: |
+  **Facts** are what the `setup` module collects (you peeked in Act 1): OS,
+  hardware, network — everything Ansible learns about a host when a play
+  starts (that silent "Gathering Facts" task). They're just variables:
+
+  | fact | example value |
+  |---|---|
+  | `ansible_facts['hostname']` | `web01` |
+  | `ansible_facts['distribution']` | `Ubuntu` |
+  | `ansible_facts['distribution_version']` | `24.04` |
+  | `ansible_facts['processor_vcpus']` | `8` |
+
+  Use them anywhere Jinja works, like copy content:
+
+  ```yaml
+  content: |
+    hostname: {{ ansible_facts['hostname'] }}
+    os: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+  ```
+
+  (You'll also see the legacy spelling `ansible_hostname` etc. in old code;
+  the `ansible_facts[...]` form is current style.)
+
+  **Conditionals.** `when:` attaches a condition to a task; hosts where it's
+  false show the task as `skipping`:
+
+  ```yaml
+  - name: DB tooling (db boxes only)
+    ansible.builtin.apt: {name: postgresql-client, state: present}
+    when: "'db' in group_names"
+  ```
+
+  Two crucial details:
+  - `when:` expressions are *already* Jinja — no `{{ }}` around the whole
+    thing (Ansible will warn you if you do);
+  - `group_names` is a **magic variable**: the list of groups the *current
+    host* belongs to. Others you'll meet: `inventory_hostname` (the host's
+    inventory name), `hostvars` (reach into other hosts' variables),
+    `groups` (the whole inventory's group → members map).
+
+  Conditions compose: `when: ansible_facts['distribution'] == 'Ubuntu' and
+  'db' in group_names`.
+
+objectives:
+  - "`~/nimbus/act3/specsheet.yml` on `production`: write `/opt/nimbus/specsheet.txt` on every box with exactly four lines: `hostname: X`, `os: Ubuntu NN.NN`, `cpus: N` — all values from facts — and `audited: yes`"
+  - "Add a task installing `postgresql-client`, with a `when:` that limits it to members of the `db` group"
+  - "Run it: db01 gets psql, web boxes show `skipping` for that task"
+  - "Spot-check yourself: compare a box's specsheet against `ansible <host> -i inventory.yml -m setup -a 'filter=ansible_processor_vcpus'`"
+
+hints:
+  - "Two tasks (plus maybe a file task for /opt/nimbus): a copy with content: | interpolating three facts, and the apt task guarded by when: \"'db' in group_names\". The play itself targets production — the when handles the narrowing."
+  - "Line format is checked literally: 'hostname: web01' (colon-space). For the os line, concatenate two facts with a space between the Jinja expressions. If the when never matches, echo group_names with the debug module — quoting is the usual culprit: the whole expression in double quotes, 'db' in singles."
+  - |
+    The content block:
+    ```yaml
+    content: |
+      hostname: {{ ansible_facts['hostname'] }}
+      os: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      cpus: {{ ansible_facts['processor_vcpus'] }}
+      audited: yes
+    ```
+    And the guard: `when: "'db' in group_names"`.
+
+checks:
+  - id: playbook-exists
+    desc: "act3/specsheet.yml exists"
+    type: local_file_exists
+    path: "act3/specsheet.yml"
+    fail: "dana: no act3/specsheet.yml. The questionnaire has 399 other rows, I need this one OFF my plate."
+  - id: specsheet-live-values
+    desc: "every specsheet matches the box's real hostname and CPU count"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /opt/nimbus/specsheet.txt
+    pairs:
+      - {shell: "hostname", template: "hostname: {out}"}
+      - {shell: "nproc", template: "cpus: {out}"}
+    fail: "dana: a specsheet doesn't match its own machine's reality (hostname or CPU count). If you hardcoded values: I SAID the questionnaire people would find it. Facts, not vibes."
+  - id: specsheet-os
+    desc: "specsheets report the real OS from facts"
+    type: file_contains
+    hosts: [all]
+    path: /opt/nimbus/specsheet.txt
+    patterns: ["^os: Ubuntu \\d+\\.\\d+$", "^audited: yes$"]
+    fail: "dana: the os line should read like 'os: Ubuntu 24.04' (distribution + version facts, space between) and don't forget the audited line."
+  - id: psql-on-db
+    desc: "postgresql-client present on db01"
+    type: pkg
+    host: db01
+    pkg: postgresql-client
+    fail: "dana: db01 lacks postgresql-client. Either the task's missing or your when-clause is so strict it excluded everyone."
+  - id: psql-not-on-web
+    desc: "postgresql-client correctly ABSENT from web boxes"
+    type: command
+    hosts: [web01, web02]
+    cmd: "dpkg-query -W postgresql-client 2>/dev/null; test $? -ne 0"
+    expect: {rc: 0}
+    fail: "dana: a web box has postgresql-client. Your when: isn't guarding — check it's attached to the apt task (indentation level of the task's keys, not inside the module args)."
+  - id: idempotent
+    desc: "specsheet playbook re-runs clean"
+    type: playbook_idempotent
+    playbook: "act3/specsheet.yml"
+    inventory: "inventory.yml"
+    fail: "dana: re-run isn't changed=0. Facts are stable between runs, so templated-from-facts content should be too — unless you snuck a timestamp in there. Did you sneak a timestamp in there."
+
+solution: |
+  `~/nimbus/act3/specsheet.yml`:
+  ```yaml
+  ---
+  - name: Self-reported spec sheets
+    hosts: production
+    become: true
+    tasks:
+      - name: Report directory
+        ansible.builtin.file:
+          path: /opt/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Spec sheet from facts
+        ansible.builtin.copy:
+          content: |
+            hostname: {{ ansible_facts['hostname'] }}
+            os: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+            cpus: {{ ansible_facts['processor_vcpus'] }}
+            audited: yes
+          dest: /opt/nimbus/specsheet.txt
+
+      - name: DB tooling on db boxes only
+        ansible.builtin.apt:
+          name: postgresql-client
+          state: present
+          update_cache: yes
+        when: "'db' in group_names"
+  ```
+
+  **Commentary.** The specsheet task is the same on every host — the *data*
+  differs because each host fills in its own facts. That's the fleet
+  documenting itself: run it weekly and the questionnaire column can never
+  drift from reality, because reality is the source. And `when:` +
+  `group_names` gives you Act 1's group-targeting *inside* a single play —
+  one playbook, many shapes.
+
+debrief: |
+  > **priya:** questionnaire row DONE. the customer asked how we keep specs
+  > current and dana wrote "the servers fill in the form themselves" and
+  > they LOVED it??
+  >
+  > **marcus:** Jeff has 8 CPUs?! why does JEFF get 8 CPUs
+  >
+  > **dana:** because Jeff, unlike some, renders the product.
+
+  What you learned: facts = per-host truth, usable in any template; `when:`
+  + magic vars (`group_names`) = conditional state within one play.
+
+autoplay:
+  files:
+    act3/specsheet.yml: |
+      ---
+      - name: Self-reported spec sheets
+        hosts: production
+        become: true
+        tasks:
+          - name: Report directory
+            ansible.builtin.file:
+              path: /opt/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Spec sheet from facts
+            ansible.builtin.copy:
+              content: |
+                hostname: {{ ansible_facts['hostname'] }}
+                os: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+                cpus: {{ ansible_facts['processor_vcpus'] }}
+                audited: yes
+              dest: /opt/nimbus/specsheet.txt
+
+          - name: DB tooling on db boxes only
+            ansible.builtin.apt:
+              name: postgresql-client
+              state: present
+              update_cache: yes
+            when: "'db' in group_names"
+  commands:
+    - "ansible-playbook -i inventory.yml act3/specsheet.yml"

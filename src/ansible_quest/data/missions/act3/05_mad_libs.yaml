@@ -1,0 +1,256 @@
+id: act3-05
+act: 3
+n: 5
+title: "Mad Libs for Servers"
+concept: "Jinja2 templates and the template module — files computed per host"
+hosts: [web01, web02, db01]
+
+briefing: |
+  > **#ops-fires** — 15:49
+  >
+  > **carol:** exhibit A: web01's site config, written by hand, says
+  > `worker_connections 512`. exhibit B: web02's, also by hand, says `512`
+  > but spelled `worker_connectoins`, which nginx has been silently
+  > ignoring since Jeff was born.
+  >
+  > **dana:** new hire: ONE source file for the site config. per-host bits
+  > — server name, a status page that says which box you hit — computed,
+  > not typed. web boxes get a landing page that announces the machine, so
+  > when the load balancer arrives (spoilers) we can SEE which backend
+  > serves us.
+  >
+  > **carol:** and worker figures should scale with the machine's CPUs.
+  > Jeff has 8. Jeff should ACT like it.
+
+  The **`template`** module: like `copy`, but the source is a **Jinja2
+  template** rendered per host with that host's variables and facts.
+
+explainer: |
+  **Templates** are files with holes; the holes are Jinja2 expressions,
+  filled at deploy time per host. Convention: a `templates/` directory,
+  files end in `.j2`:
+
+  ```
+  ~/nimbus/act3/templates/nimbus-site.conf.j2
+  ```
+
+  ```jinja
+  # {{ ansible_managed }} — edit the template, not this file!
+  server {
+      listen 80 default_server;
+      server_name {{ inventory_hostname }}.nimbus.internal;
+      root /var/www/nimbus;
+  }
+  ```
+
+  Deployed by:
+  ```yaml
+  - name: Site config
+    ansible.builtin.template:
+      src: templates/nimbus-site.conf.j2
+      dest: /etc/nginx/sites-available/nimbus.conf
+    notify: Reload nginx
+  ```
+
+  Everything you've learned about variables applies inside: facts,
+  group_vars, magic vars. Beyond `{{ substitution }}`, Jinja gives you
+  logic — use it sparingly (templates should mostly be *shaped like the
+  output*):
+
+  ```jinja
+  {% if 'web' in group_names %}...{% endif %}
+  {% for host in groups['web'] %}{{ host }}
+  {% endfor %}
+  worker_connections {{ ansible_facts['processor_vcpus'] * 128 }};
+  ```
+
+  Note `{{ ansible_managed }}` — a stock variable that expands to a "this
+  file is managed by Ansible" note. Put it in a comment at the top of every
+  template; it has ended a thousand "who keeps overwriting my edits?!"
+  mysteries before they started.
+
+  `template` behaves exactly like `copy` for idempotence and handlers: the
+  *rendered result* is compared to the target — stable inputs, stable file,
+  no change, no reload.
+
+objectives:
+  - "Template 1 — `act3/templates/index.html.j2`: a landing page with an `<h1>` of exactly `You reached {{ inventory_hostname }}` and a line `serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}`"
+  - "Template 2 — `act3/templates/nimbus-tuning.conf.j2`: your conf.d drop-in from last mission, plus a computed line `worker_connections` is nginx-main-config territory, so instead compute `keepalive_requests {{ ansible_facts['processor_vcpus'] * 250 }};` — and start with an `{{ ansible_managed }}` comment"
+  - "`~/nimbus/act3/website.yml` on `web`: deploy the page to `/var/www/html/index.html` (nginx's default root — no site config needed today) and the drop-in to `/etc/nginx/conf.d/nimbus.conf`, handler-reloaded"
+  - "curl both boxes (ports 8081/8082): each names ITSELF; the same run must be changed=0 the second time"
+
+hints:
+  - "Two .j2 files + a play of two template tasks (page: no notify needed; conf: notify reload). The task src paths are relative to the playbook: templates/xxx.j2. Reuse last mission's handlers block verbatim."
+  - "If both boxes serve the same hostname, you deployed a rendered file with copy or hardcoded the name — template + inventory_hostname renders per host. If the handler fires every run, check the j2 for anything time-dependent (and note ansible_managed can include a timestamp — keep it in a comment; nginx doesn't care, and the default ansible_managed string is static)."
+  - |
+    index.html.j2, complete:
+    ```jinja
+    <html><body>
+    <h1>You reached {{ inventory_hostname }}</h1>
+    <p>serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</p>
+    </body></html>
+    ```
+    And the tuning template starts with:
+    ```jinja
+    # {{ ansible_managed }}
+    server_tokens off;
+    client_max_body_size 1m;
+    keepalive_requests {{ ansible_facts['processor_vcpus'] * 250 }};
+    ```
+
+checks:
+  - id: templates-exist
+    desc: "both .j2 templates exist under act3/templates/"
+    type: local_command
+    cmd: "test -f act3/templates/index.html.j2 && test -f act3/templates/nimbus-tuning.conf.j2"
+    expect: {rc: 0}
+    fail: "carol: I want the templates IN THE REPO at act3/templates/. the .j2 files are the source of truth; the servers hold disposable copies."
+  - id: each-box-names-itself
+    desc: "each web box serves a page naming ITSELF"
+    type: dynamic_file_contains
+    hosts: [web01, web02]
+    path: /var/www/html/index.html
+    pairs:
+      - {shell: "hostname", template: "You reached {out}"}
+    fail: "carol: a web box is serving the wrong hostname (or no page). If both say web01, you rendered once and copied twice — that's template's job, per host."
+  - id: pages-served
+    desc: "the landing pages are actually served over HTTP"
+    type: http
+    hosts: [web01, web02]
+    url: "http://127.0.0.1/"
+    status: 200
+    contains: "You reached"
+    fail: "carol: the page isn't being served on port 80. It must land at /var/www/html/index.html — nginx's default root — and nginx must be up."
+  - id: managed-banner
+    desc: "the deployed conf carries the ansible_managed comment"
+    type: file_contains
+    hosts: [web01, web02]
+    path: /etc/nginx/conf.d/nimbus.conf
+    pattern: "(?i)ansible"
+    fail: "carol: the deployed drop-in doesn't say it's Ansible-managed. That comment is load-bearing: it's the only thing standing between your file and a well-meaning 3am hand-edit."
+  - id: computed-keepalive
+    desc: "keepalive_requests is computed from the box's real CPU count"
+    type: dynamic_file_contains
+    hosts: [web01, web02]
+    path: /etc/nginx/conf.d/nimbus.conf
+    pairs:
+      - {shell: "echo $(( $(nproc) * 250 ))", template: "keepalive_requests {out};"}
+    fail: "carol: keepalive_requests doesn't equal this box's CPUs × 250. Jinja does arithmetic: {{ ansible_facts['processor_vcpus'] * 250 }}. Jeff DESERVES his 2000."
+  - id: idempotent
+    desc: "website.yml re-runs clean (stable renders, silent handlers)"
+    type: playbook_idempotent
+    playbook: "act3/website.yml"
+    inventory: "inventory.yml"
+    fail: "carol: re-run isn't clean. Template idempotence = stable inputs. Something in a .j2 changes between runs — find it."
+
+solution: |
+  `act3/templates/index.html.j2`:
+  ```jinja
+  <html><body>
+  <h1>You reached {{ inventory_hostname }}</h1>
+  <p>serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</p>
+  </body></html>
+  ```
+
+  `act3/templates/nimbus-tuning.conf.j2`:
+  ```jinja
+  # {{ ansible_managed }}
+  server_tokens off;
+  client_max_body_size 1m;
+  keepalive_requests {{ ansible_facts['processor_vcpus'] * 250 }};
+  ```
+
+  `~/nimbus/act3/website.yml`:
+  ```yaml
+  ---
+  - name: Web tier, computed per host
+    hosts: web
+    become: true
+    tasks:
+      - name: Nginx present
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+      - name: Nginx up
+        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+      - name: Landing page announces its host
+        ansible.builtin.template:
+          src: templates/index.html.j2
+          dest: /var/www/html/index.html
+
+      - name: Tuning drop-in (computed)
+        ansible.builtin.template:
+          src: templates/nimbus-tuning.conf.j2
+          dest: /etc/nginx/conf.d/nimbus.conf
+        notify: Reload nginx
+
+    handlers:
+      - name: Validate nginx config
+        ansible.builtin.command: nginx -t
+        changed_when: false
+        listen: Reload nginx
+      - name: Reload nginx service
+        ansible.builtin.service: {name: nginx, state: reloaded}
+        listen: Reload nginx
+  ```
+
+  **Commentary.** One template, N truths — the exact opposite of Gerald's N
+  hand-typed files with N different typos. The landing page seems like a
+  toy but it's Act 5 infrastructure: when the load balancer starts
+  round-robining, "You reached web02" in a curl loop is how you'll SEE the
+  rotation. We plant flags before we need them.
+
+debrief: |
+  > **marcus:** (curling in a loop) web01… Jeff… web01… Jeff… it's like
+  > they're singing
+  >
+  > **carol:** the typo config is dead. I diffed the deployed files: only
+  > hostname and arithmetic differ, which is EXACTLY the amount of
+  > difference that should exist between twin servers.
+
+  What you learned: template = copy + Jinja rendering per host;
+  templates/*.j2 convention; ansible_managed; logic-lite templates.
+
+autoplay:
+  files:
+    act3/templates/index.html.j2: |
+      <html><body>
+      <h1>You reached {{ inventory_hostname }}</h1>
+      <p>serving since {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</p>
+      </body></html>
+    act3/templates/nimbus-tuning.conf.j2: |
+      # {{ ansible_managed }}
+      server_tokens off;
+      client_max_body_size 1m;
+      keepalive_requests {{ ansible_facts['processor_vcpus'] * 250 }};
+    act3/website.yml: |
+      ---
+      - name: Web tier, computed per host
+        hosts: web
+        become: true
+        tasks:
+          - name: Nginx present
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+          - name: Nginx up
+            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+
+          - name: Landing page announces its host
+            ansible.builtin.template:
+              src: templates/index.html.j2
+              dest: /var/www/html/index.html
+
+          - name: Tuning drop-in (computed)
+            ansible.builtin.template:
+              src: templates/nimbus-tuning.conf.j2
+              dest: /etc/nginx/conf.d/nimbus.conf
+            notify: Reload nginx
+
+        handlers:
+          - name: Validate nginx config
+            ansible.builtin.command: nginx -t
+            changed_when: false
+            listen: Reload nginx
+          - name: Reload nginx service
+            ansible.builtin.service: {name: nginx, state: reloaded}
+            listen: Reload nginx
+  commands:
+    - "ansible-playbook -i inventory.yml act3/website.yml"
