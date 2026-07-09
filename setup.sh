@@ -21,10 +21,17 @@ say "Checking prerequisites"
 
 if ! command -v docker >/dev/null 2>&1; then
     cat >&2 <<'EOF'
-Docker is not installed. On Ubuntu, install it with (requires sudo):
+Docker is not installed. Install it with (requires sudo):
 
-    sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2
-    sudo usermod -aG docker "$USER"    # then log out and back in
+  Debian 13:  sudo apt-get update && sudo apt-get install -y docker.io docker-compose
+              (or Docker's official repo: docker-ce + docker-compose-plugin)
+  Ubuntu:     sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2
+
+Then:         sudo usermod -aG docker "$USER"    # and log out and back in
+
+If this host is a Proxmox LXC container: the container needs
+features: nesting=1 (and the fleet's privileged systemd containers work
+best in a privileged LXC) — see README "Running inside a Proxmox LXC".
 
 Re-run ./setup.sh afterwards.
 EOF
@@ -32,9 +39,16 @@ EOF
 fi
 docker info >/dev/null 2>&1 || fail "docker is installed but the daemon is unreachable.
 If you just added yourself to the docker group, log out and back in.
+If this is an LXC container, check nesting is enabled (see README).
 (Check: docker info)"
-docker compose version >/dev/null 2>&1 || fail "the 'docker compose' plugin is missing.
-On Ubuntu: sudo apt-get install -y docker-compose-v2"
+if docker compose version >/dev/null 2>&1; then
+    :
+elif command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then
+    say "Using standalone docker-compose (no 'docker compose' plugin found)"
+else
+    fail "no compose available. Debian 13: sudo apt-get install -y docker-compose
+Ubuntu: sudo apt-get install -y docker-compose-v2"
+fi
 
 PYTHON=""
 for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
@@ -79,7 +93,7 @@ fi
 
 # --- base image --------------------------------------------------------------
 
-say "Building base image $IMAGE (Ubuntu 24.04 + systemd + sshd)"
+say "Building base image $IMAGE (Debian 13 + systemd + sshd)"
 docker build -q -t "$IMAGE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker" >/dev/null
 
 # --- smoke test --------------------------------------------------------------

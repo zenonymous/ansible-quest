@@ -33,8 +33,8 @@ explainer: |
   | fact | example value |
   |---|---|
   | `ansible_facts['hostname']` | `web01` |
-  | `ansible_facts['distribution']` | `Ubuntu` |
-  | `ansible_facts['distribution_version']` | `24.04` |
+  | `ansible_facts['distribution']` | `Debian` |
+  | `ansible_facts['distribution_version']` | `13` |
   | `ansible_facts['processor_vcpus']` | `8` |
 
   Use them anywhere Jinja works, like copy content:
@@ -65,11 +65,11 @@ explainer: |
     inventory name), `hostvars` (reach into other hosts' variables),
     `groups` (the whole inventory's group → members map).
 
-  Conditions compose: `when: ansible_facts['distribution'] == 'Ubuntu' and
+  Conditions compose: `when: ansible_facts['distribution'] == 'Debian' and
   'db' in group_names`.
 
 objectives:
-  - "`~/nimbus/act3/specsheet.yml` on `production`: write `/opt/nimbus/specsheet.txt` on every box with exactly four lines: `hostname: X`, `os: Ubuntu NN.NN`, `cpus: N` — all values from facts — and `audited: yes`"
+  - "`~/nimbus/act3/specsheet.yml` on `production`: write `/opt/nimbus/specsheet.txt` on every box with exactly four lines: `hostname: X`, `os: Debian NN`, `cpus: N` — all values from facts — and `audited: yes`"
   - "Add a task installing `postgresql-client`, with a `when:` that limits it to members of the `db` group"
   - "Run it: db01 gets psql, web boxes show `skipping` for that task"
   - "Spot-check yourself: compare a box's specsheet against `ansible <host> -i inventory.yml -m setup -a 'filter=ansible_processor_vcpus'`"
@@ -108,8 +108,8 @@ checks:
     type: file_contains
     hosts: [all]
     path: /opt/nimbus/specsheet.txt
-    patterns: ["^os: Ubuntu \\d+\\.\\d+$", "^audited: yes$"]
-    fail: "dana: the os line should read like 'os: Ubuntu 24.04' (distribution + version facts, space between) and don't forget the audited line."
+    patterns: ["^os: Debian \\d+", "^audited: yes$"]
+    fail: "dana: the os line should read like 'os: Debian 13' (distribution + version facts, space between) and don't forget the audited line."
   - id: psql-on-db
     desc: "postgresql-client present on db01"
     type: pkg

@@ -79,7 +79,7 @@ objectives:
 
 hints:
   - "Two lineinfile tasks against /etc/ssh/sshd_config: regexp '^#?PermitRootLogin' with line 'PermitRootLogin no', same pattern for '^#?MaxAuthTries'. Then a service task, state: restarted. Play needs become — sshd_config is root's."
-  - "Verify with: ansible production -i inventory.yml -m command -a 'sshd -T' --become | grep -Ei 'permitrootlogin|maxauthtries'. If the file changed but sshd -T disagrees, your restart task didn't run (or targets 'sshd' — on Ubuntu the unit is 'ssh')."
+  - "Verify with: ansible production -i inventory.yml -m command -a 'sshd -T' --become | grep -Ei 'permitrootlogin|maxauthtries'. If the file changed but sshd -T disagrees, your restart task didn't run (or targets 'sshd' — on Debian the unit is 'ssh')."
   - |
     One of the two edits, complete:
     ```yaml

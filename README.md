@@ -18,14 +18,35 @@ Act 6  Production Hardening      block/rescue, async, lint, molecule, capstone
 
 ## Requirements
 
-- Ubuntu VM (or any Linux with Docker; macOS with Docker Desktop also works)
-- Docker + the `docker compose` plugin, usable without sudo
-  (`sudo usermod -aG docker $USER`, then re-login)
+- A Linux host with Docker (Debian 13 and Ubuntu tested targets; macOS with
+  Docker Desktop also works)
+- Compose: either the `docker compose` plugin or the standalone
+  `docker-compose` binary (Debian's `docker-compose` package is fine —
+  the engine auto-detects which is available)
+- Docker usable without sudo (`sudo usermod -aG docker $USER`, then re-login)
 - Python ≥ 3.10 with `venv`
 - ~2 GB disk for the base image and containers
 
 `setup.sh` checks all of this and prints the exact `apt` commands for
 anything missing.
+
+### Running inside a Proxmox LXC
+
+The platform can live in a Debian 13 LXC, but note the fleet runs
+**privileged systemd containers** inside Docker, so the LXC needs to allow
+nested container shenanigans:
+
+- on the Proxmox host, give the container `features: nesting=1,keyctl=1`
+  (GUI: Options → Features → Nesting + keyctl);
+- use a **privileged** LXC (`unprivileged: 0`) — the fleet's
+  `privileged: true` + `cgroup: host` systemd containers are unreliable
+  under a nested user namespace;
+- cgroup v2 (Proxmox default) is fine.
+
+If that trade bothers you, a small Debian 13 **VM** runs everything with
+zero caveats. `setup.sh`'s smoke test will tell you immediately whether the
+nested-systemd chain works — it boots a throwaway server and Ansible-pings
+it before anything else depends on it.
 
 ## Install
 
@@ -35,7 +56,7 @@ anything missing.
 
 One command: creates a venv at `~/.ansible-quest/venv` with the `quest` CLI
 + Ansible + ansible-lint + molecule, links them into `~/.local/bin`,
-generates the fleet SSH key, builds the Ubuntu-with-systemd base image, and
+generates the fleet SSH key, builds the Debian-with-systemd base image, and
 smoke-tests the whole chain (boots a throwaway server, pings it with
 Ansible over SSH, tears it down).
 
@@ -58,7 +79,7 @@ roles. It's yours: `quest reset` rebuilds containers, never touches your
 files. Progress lives in `~/.ansible-quest/state.json` and survives reboots.
 
 The "servers" (`web01`, `db01`, `legacy-mail`, …) are Docker containers
-running Ubuntu 24.04 with systemd + sshd, published on stable localhost
+running Debian 13 with systemd + sshd, published on stable localhost
 ports (web01 → 2201, db01 → 2211, …) — Ansible treats them exactly like
 real machines. They also serve as the *live data source* for Act 5's
 dynamic-inventory missions (labels `quest.host` / `quest.groups`).
@@ -149,7 +170,7 @@ rm -rf ~/.ansible-quest ~/.local/bin/quest   # scorched earth, if you must
 
 ```
 setup.sh                     one-command installer + smoke test
-docker/Dockerfile.base       Ubuntu 24.04 + systemd + sshd + deploy user
+docker/Dockerfile.base       Debian 13 + systemd + sshd + deploy user
 src/ansible_quest/
   cli.py                     the `quest` command
   missions.py                mission loading + schema validation

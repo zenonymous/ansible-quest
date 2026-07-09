@@ -17,7 +17,7 @@ You're the new ops hire. Your predecessor, Gerald, left three weeks ago.
 Nobody knows why, nobody knows how anything works, and the only documentation
 is a sticky note that says *"DON'T TOUCH web01 ON THURSDAYS"*.
 
-The infrastructure is a handful of Ubuntu boxes held together with duct tape
+The infrastructure is a handful of Debian boxes held together with duct tape
 and cron jobs. Your job: automate it before it automates you out of a job.
 
 Your tools live in **~/nimbus/** (your workspace — resets never touch it).

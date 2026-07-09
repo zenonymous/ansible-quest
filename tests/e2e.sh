@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full end-to-end verification on a Docker-capable machine (the Ubuntu VM).
+# Full end-to-end verification on a Docker-capable machine (Debian 13 host or LXC).
 #   tests/e2e.sh              # fresh setup + unit tests + autoplay acts 1-2
 #   tests/e2e.sh all          # ... + autoplay ALL 30 missions (slow, ~1-2h)
 set -euo pipefail

@@ -1,7 +1,7 @@
 """Container orchestration for the Nimbus Labs 'fleet'.
 
 Each mission declares which hosts it needs; we generate a docker compose file
-with one systemd-enabled Ubuntu container per host, publish each container's
+with one systemd-enabled Debian container per host, publish each container's
 sshd on a stable localhost port, and inject the learner's quest SSH key.
 Containers are disposable; the learner's workspace is never touched here.
 """
@@ -106,10 +106,35 @@ def write_compose(hosts: list[str]) -> Path:
     return path
 
 
+_compose_base: list[str] | None = None
+
+
+def _compose_cmd() -> list[str]:
+    """Prefer the `docker compose` plugin; fall back to the standalone
+    `docker-compose` binary (common on Debian hosts using distro packages)."""
+    global _compose_base
+    if _compose_base is None:
+        probe = _run(["docker", "compose", "version"], timeout=20, check=False)
+        if probe.returncode == 0:
+            _compose_base = ["docker", "compose"]
+        else:
+            try:
+                probe = _run(["docker-compose", "version"], timeout=20, check=False)
+                ok = probe.returncode == 0
+            except DockerError:
+                ok = False
+            if not ok:
+                raise DockerError(
+                    "neither `docker compose` (plugin) nor `docker-compose` works — "
+                    "install docker-compose-plugin (Docker CE repo) or docker-compose")
+            _compose_base = ["docker-compose"]
+    return _compose_base
+
+
 def _compose(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
     return _run(
-        ["docker", "compose", "-p", config.COMPOSE_PROJECT,
-         "-f", str(config.compose_file())] + args,
+        _compose_cmd() + ["-p", config.COMPOSE_PROJECT,
+                          "-f", str(config.compose_file())] + args,
         timeout=timeout,
     )
 
