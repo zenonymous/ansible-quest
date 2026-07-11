@@ -1,0 +1,144 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Ansible Quest is a terminal-native, story-driven game that teaches Ansible. The
+learner plays an ops hire at "Nimbus Labs" across 6 acts / 30 missions. Every
+mission is validated against **real state on real (containerized) servers** —
+never by grading playbook text. The "servers" are Docker containers running
+Debian 13 with systemd + sshd, published on stable localhost ports.
+
+The target host is **Debian 13 (trixie)**, commonly a Proxmox LXC. That
+environment is load-bearing, not incidental — see "Environment gotchas".
+
+## Commands
+
+```bash
+./setup.sh                       # install: venv + CLI + base image + smoke test (idempotent, self-repairing)
+./setup.sh --no-smoke            # skip the smoke test
+
+tests/e2e.sh                     # fresh setup + unit tests + autoplay acts 1-2
+tests/e2e.sh all                 # ... + autoplay ALL 30 missions (~10 min; the only full check)
+
+# Unit tests (no Docker needed): schema, state machine, compose gen, check runners
+~/.ansible-quest/venv/bin/python -m pytest tests -q
+~/.ansible-quest/venv/bin/python -m pytest tests/test_engine.py::test_run_check_never_raises -q   # single test
+
+# Autoplay a single mission (needs Docker): provision fleet, assert checks fail
+# pre-solution, apply reference solution, assert all pass
+~/.ansible-quest/venv/bin/python tests/autoplay.py --mission act5-05
+~/.ansible-quest/venv/bin/python tests/autoplay.py --mission act3-02 --keep   # leave workspace+containers up to inspect
+```
+
+Use the venv interpreter at `~/.ansible-quest/venv/bin/python` for anything
+that imports `ansible_quest` or drives Ansible — it has Ansible, ansible-lint,
+and molecule installed. `QUEST_HOME` defaults to `~/.ansible-quest`.
+
+## Architecture
+
+**Missions are pure data.** One YAML file per mission under
+`src/ansible_quest/data/missions/act<N>/NN_slug.yaml`. Filename orders the act.
+The engine never changes to add a mission. Each file carries the story
+(`briefing`/`explainer`/`debrief`), `objectives`, exactly 3 `hints`, the
+`setup` (docker-exec commands to stage the scenario), `checks` (see below), a
+human `solution`, and an **`autoplay`** block (`files:` + `commands:`) that is
+the executable reference solution `tests/autoplay.py` runs. `missions.py`
+loads and schema-validates all of these; `CHECK_TYPES` there is the source of
+truth for valid check types.
+
+**The engine (`src/ansible_quest/`):**
+- `cli.py` — the `quest` command: `start brief check hint status map reset
+  solution env doctor nuke` (+ internal advance). Story only advances on a
+  passing `quest check`.
+- `docker_env.py` — per-mission fleet lifecycle. Generates a docker-compose
+  file from `data/hosts.yaml`, brings up one **privileged, systemd-PID-1**
+  container per host, injects the quest SSH key, applies `setup`. `provision()`
+  always recreates from a clean slate. Container names are `quest-<host>`,
+  labeled `quest.managed=true`.
+- `checks.py` — the validators. Two families: **remote** checks inspect
+  container state via `docker exec` (`pkg`, `service_active`, `file_contains`,
+  `http`, `command`, `dynamic_file_contains`, ...) so they can't be fooled and
+  don't depend on the learner's SSH working; **local/process** checks run
+  against the learner's real artifacts in the workspace (`playbook_idempotent`
+  runs their playbook twice and requires `changed=0`; `workspace_scan_absent`
+  greps for a plaintext secret; `local_command`/`local_file_*`).
+- `config.py` — constants (`BASE_IMAGE`, `CONTAINER_PREFIX`, `NETWORK_NAME`,
+  `MANAGED_USER=deploy`) and all path resolution (keys off `QUEST_HOME` /
+  `QUEST_WORKSPACE`, both env-overridable).
+- `state.py` — progress in `$QUEST_HOME/state.json`. `data/hosts.yaml` — the
+  host registry (stable SSH/HTTP ports + group labels, constant across the
+  whole campaign so an Act 1 inventory still resolves in Act 6).
+
+**The learner's workspace is `~/nimbus/`** (or `$QUEST_WORKSPACE`) and it is
+**stateful across the campaign**: each mission inherits the inventories,
+`ansible.cfg`, roles, and `group_vars` the previous ones built. `quest reset`
+rebuilds containers but never touches workspace files.
+
+**`docker/`** — `Dockerfile.base` (Debian 13 + systemd + sshd + `deploy` user)
+and `apt-99-nimbus-nginx`, an apt hook baked into the image (see gotchas).
+
+## Verifying changes
+
+`pytest tests/` is fast and Docker-free but only covers the engine/schema.
+**Mission-content correctness is only caught by `tests/autoplay.py`**, because
+a check that "looks right" can still be vacuous or wrong against real Debian 13
+state. After editing a mission, run its autoplay. After anything that could
+ripple across the campaign, run `tests/e2e.sh all`.
+
+`autoplay.py --mission X` materializes prior missions' **files** into a shared
+workspace but does **not** replay their **commands** (no `chmod +x` on the
+inventory script, no `ansible-galaxy install`, no vault setup). So a single
+mission that depends on a prior command's side effect only passes in a full
+`e2e.sh all` run — a standalone failure there is often the harness, not the
+mission. Prefer `e2e.sh all` as the arbiter for late-act missions.
+
+## Environment gotchas (Debian 13 / Proxmox LXC)
+
+These are real and have bitten this repo; they're documented at length in
+README's Troubleshooting and mission-author sections.
+
+- **Base-image build DNS:** if the host's only nameserver is IPv6 (common on
+  Proxmox), BuildKit copies that unreachable resolver into the build sandbox
+  and apt can't reach deb.debian.org — even though `docker run` works, because
+  Docker substitutes its own resolvers. `setup.sh` retries the build with
+  `--network=host`. Permanent fix: IPv4 resolvers in `/etc/docker/daemon.json`.
+- **nginx `server_tokens`:** Debian 13 ships it *on* in `nginx.conf`'s http
+  block, which also includes the missions' `conf.d` drop-ins — so a drop-in
+  setting it again is a duplicate directive and `nginx -t` fails.
+  `docker/apt-99-nimbus-nginx` strips the stock line whenever nginx is
+  installed. Do not "fix" this per-mission.
+- **`nproc` vs `/proc/cpuinfo`:** Ansible's `processor_vcpus` fact counts
+  `/proc/cpuinfo`; `nproc` reports the CPU affinity mask, and the two disagree
+  inside an LXC. Any check probing CPU count must count `/proc/cpuinfo` to
+  match what a playbook using the fact writes.
+- **The fleet needs a privileged LXC with `nesting=1,keyctl=1`.** systemd as
+  PID 1 in the containers is why. `setup.sh`'s smoke test verifies the whole
+  nested chain before anything depends on it.
+
+## Four traps mission content falls into (none visible in the YAML)
+
+1. **A check Debian already satisfies proves nothing.** The autoplayer's
+   negative gate only needs *one* failing pre-solution check, so another can be
+   vacuous. If the objective is "turn X off" and Debian ships X off, stage the
+   opposite (in `setup:` or the base image).
+2. **Probe the same source the fact does** (the `nproc` case above).
+3. **The campaign is stateful.** An earlier mission can break a later one from
+   a distance — e.g. once an `ansible.cfg` makes `inventory` a *directory*,
+   `group_vars` must live beside the inventory (not the repo root) to be seen
+   by playbooks in subdirectories, and `roles_path = roles` becomes required
+   for playbooks outside the repo root.
+4. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
+   arrive at whatever pip resolves. Molecule ≥ 6 dropped auto-injection of
+   `ANSIBLE_ROLES_PATH`, so role scenarios must set it. Only `e2e.sh all`
+   catches this class.
+
+## Conventions
+
+- Do not commit `.claude/` (local Claude Code config).
+- Mission YAML: `become: true` not `yes`; every `template`/`copy` gets an
+  explicit `mode:`; FQCN module names; role vars use short domain names
+  (`app_port`, `motd_text`) by house convention — the capstone ships a
+  `.ansible-lint` that skips `var-naming[no-role-prefix]` to record that.
+- New hosts go in `data/hosts.yaml` (assign a stable unused SSH port).
