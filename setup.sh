@@ -61,13 +61,30 @@ for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3;
 done
 [[ -n "$PYTHON" ]] || fail "need Python >= 3.10 (found none). On Ubuntu: sudo apt-get install -y python3 python3-venv"
 "$PYTHON" -m venv --help >/dev/null 2>&1 || fail "python venv module missing. On Ubuntu: sudo apt-get install -y python3-venv"
+# Debian/Ubuntu split ensurepip out of the stdlib; without it 'venv' still runs
+# but produces a venv with no pip in it.
+"$PYTHON" -c 'import ensurepip' >/dev/null 2>&1 || fail "python ensurepip module missing, so the venv would have no pip.
+Debian 13:  sudo apt-get install -y python3-venv
+Ubuntu:     sudo apt-get install -y python3-venv"
 say "Using $PYTHON"
 
 # --- venv: quest CLI + ansible + tooling ------------------------------------
 
 say "Creating venv at $VENV (quest CLI, Ansible, ansible-lint, molecule)"
 mkdir -p "$QUEST_HOME"
-[[ -d "$VENV" ]] || "$PYTHON" -m venv "$VENV"
+# An interrupted run leaves the venv directory in place but half-built (python
+# symlinks, no pip). Key off pip, not the directory, and rebuild if it's absent.
+if [[ ! -x "$VENV/bin/pip" ]]; then
+    if [[ -d "$VENV" ]]; then
+        [[ -f "$VENV/pyvenv.cfg" ]] || fail "$VENV exists but is not a venv (no pyvenv.cfg).
+Move it aside, or point QUEST_HOME somewhere else, and re-run ./setup.sh"
+        say "Found an incomplete venv at $VENV — rebuilding it"
+        rm -rf "$VENV"
+    fi
+    "$PYTHON" -m venv "$VENV" || fail "could not create the venv at $VENV (see the error above)"
+    [[ -x "$VENV/bin/pip" ]] || fail "venv was created at $VENV but has no pip.
+Debian 13:  sudo apt-get install -y python3-venv"
+fi
 "$VENV/bin/pip" install --quiet --upgrade pip
 "$VENV/bin/pip" install --quiet -e "$HERE[tooling]"
 
@@ -94,7 +111,18 @@ fi
 # --- base image --------------------------------------------------------------
 
 say "Building base image $IMAGE (Debian 13 + systemd + sshd)"
-docker build -q -t "$IMAGE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker" >/dev/null
+BUILD=(docker build -q -t "$IMAGE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker")
+if ! "${BUILD[@]}" >/dev/null 2>&1; then
+    # BuildKit copies the host's /etc/resolv.conf into the build sandbox as-is.
+    # If the host's only nameserver is IPv6 (common on Proxmox/LXC), the sandbox
+    # can't reach it and apt fails to resolve deb.debian.org -- even though
+    # `docker run` works, because there Docker substitutes its own resolvers.
+    # The host network gives the build the resolvers the host itself uses.
+    say "Isolated build failed (likely DNS) — retrying on the host network"
+    "${BUILD[@]}" --network=host >/dev/null || fail "could not build $IMAGE.
+Re-run without -q to see the underlying error:
+  docker build --network=host -t $IMAGE -f $HERE/docker/Dockerfile.base $HERE/docker"
+fi
 
 # --- smoke test --------------------------------------------------------------
 

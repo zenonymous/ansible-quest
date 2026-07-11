@@ -1,0 +1,11 @@
+// Debian 13 ships `server_tokens off;` uncommented in nginx.conf's http block,
+// and that same block does `include /etc/nginx/conf.d/*.conf;`. Mission drop-ins
+// land in conf.d and set `server_tokens off;` themselves, which nginx rejects as
+// a duplicate directive ("nginx -t" fails, so handlers never reload).
+//
+// Delete the stock line whenever nginx is installed or upgraded. nginx then
+// falls back to its own default, `server_tokens on` — which is the scenario the
+// missions are written against: the version banner leaks until the learner's
+// drop-in turns it off. Removing the line (rather than rewriting it) is what
+// keeps the drop-in the single owner of the setting.
+DPkg::Post-Invoke {"if [ -f /etc/nginx/nginx.conf ]; then sed -i '/^[[:space:]]*server_tokens/d' /etc/nginx/nginx.conf; fi";};

@@ -201,6 +201,7 @@ autoplay:
       host_key_checking = False
       retry_files_enabled = False
       interpreter_python = auto_silent
+      roles_path = roles
       vault_password_file = .vault_pass
     act5/templates/db.conf.j2: |
       user=nimbus_app

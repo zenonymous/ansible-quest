@@ -101,7 +101,11 @@ checks:
     path: /opt/nimbus/specsheet.txt
     pairs:
       - {shell: "hostname", template: "hostname: {out}"}
-      - {shell: "nproc", template: "cpus: {out}"}
+      # Probe the same source the processor_vcpus fact does: it counts
+      # /proc/cpuinfo entries, whereas nproc reports the CPU affinity mask.
+      # The two disagree inside a Proxmox LXC, where the nested container sees
+      # the node's CPUs in /proc/cpuinfo but only the LXC's cores in its mask.
+      - {shell: "grep -c '^processor' /proc/cpuinfo", template: "cpus: {out}"}
     fail: "dana: a specsheet doesn't match its own machine's reality (hostname or CPU count). If you hardcoded values: I SAID the questionnaire people would find it. Facts, not vibes."
   - id: specsheet-os
     desc: "specsheets report the real OS from facts"

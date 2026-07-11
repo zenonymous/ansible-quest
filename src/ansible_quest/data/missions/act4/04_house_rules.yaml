@@ -37,8 +37,10 @@ explainer: |
   host_key_checking = False        ; you know this one
   retry_files_enabled = False      ; no .retry file litter on failures
   interpreter_python = auto_silent ; hush the python-discovery banner
-  # roles_path = roles             ; default already finds ./roles; set it
-                                   ; explicitly if you add shared paths
+  roles_path = roles               ; ansible finds ./roles only for playbooks
+                                   ; NEXT TO it — site.yml, yes; act6/foo.yml,
+                                   ; no. Say it once, here, and every playbook
+                                   ; in the repo can name a role.
   [privilege_escalation]
   ; become = True                  ; possible, but we prefer explicit
                                    ; become: in plays — magic sudo scares carol
@@ -67,7 +69,7 @@ explainer: |
   whole point of this act. Write it down for them.
 
 objectives:
-  - "Extend `~/nimbus/ansible.cfg`: default `inventory = inventory.yml`, `retry_files_enabled = False`, `interpreter_python = auto_silent` (keep host_key_checking)"
+  - "Extend `~/nimbus/ansible.cfg`: default `inventory = inventory.yml`, `retry_files_enabled = False`, `interpreter_python = auto_silent`, `roles_path = roles` (keep host_key_checking)"
   - "Prove the papercut is dead: `ansible web -m ping` and `ansible-playbook site.yml` work from `~/nimbus` with NO `-i`"
   - "`ansible-config dump --only-changed` shows your inventory setting coming from the project file"
   - "Write `~/nimbus/README.md`: the layout tree and the three onboarding commands (install deps, ping fleet, converge)"
@@ -130,6 +132,7 @@ solution: |
   host_key_checking = False
   retry_files_enabled = False
   interpreter_python = auto_silent
+  roles_path = roles
   ```
 
   `~/nimbus/README.md` (core of it):
@@ -182,6 +185,7 @@ autoplay:
       host_key_checking = False
       retry_files_enabled = False
       interpreter_python = auto_silent
+      roles_path = roles
     README.md: |
       # Nimbus Labs infrastructure
 

@@ -84,15 +84,16 @@ hints:
     ```yaml
     ---
     - name: Nginx present
-      ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+      ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
 
     - name: Nginx up
-      ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+      ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
     - name: Landing page
       ansible.builtin.template:
         src: index.html.j2
         dest: /var/www/html/index.html
+        mode: "0644"
     # …tuning template task with notify: Reload nginx
     ```
     And defaults/main.yml: `nimbus_keepalive_multiplier: 250`
@@ -130,7 +131,9 @@ checks:
     hosts: [web01, web02]
     path: /etc/nginx/conf.d/nimbus.conf
     pairs:
-      - {shell: "echo $(( $(nproc) * 250 ))", template: "keepalive_requests {out};"}
+      # Count /proc/cpuinfo like the processor_vcpus fact does, not nproc —
+      # nproc reports the CPU affinity mask, and the two disagree in an LXC.
+      - {shell: "echo $(( $(grep -c '^processor' /proc/cpuinfo) * 250 ))", template: "keepalive_requests {out};"}
     fail: "dana: keepalive_requests isn't cpus × the default multiplier (250). The template should use nimbus_keepalive_multiplier from defaults/main.yml — hardcoded 250 defeats next mission before it starts."
   - id: idempotent
     desc: "site.yml re-runs clean through the role"
@@ -150,20 +153,22 @@ solution: |
   ```yaml
   ---
   - name: Nginx present
-    ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+    ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
 
   - name: Nginx up
-    ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+    ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
   - name: Landing page
     ansible.builtin.template:
       src: index.html.j2
       dest: /var/www/html/index.html
+      mode: "0644"
 
   - name: Tuning drop-in
     ansible.builtin.template:
       src: nimbus-tuning.conf.j2
       dest: /etc/nginx/conf.d/nimbus.conf
+      mode: "0644"
     notify: Reload nginx
   ```
   …with the template's computed line now reading
@@ -225,20 +230,22 @@ autoplay:
     roles/nimbus_web/tasks/main.yml: |
       ---
       - name: Nginx present
-        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
 
       - name: Nginx up
-        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+        ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
       - name: Landing page
         ansible.builtin.template:
           src: index.html.j2
           dest: /var/www/html/index.html
+          mode: "0644"
 
       - name: Tuning drop-in
         ansible.builtin.template:
           src: nimbus-tuning.conf.j2
           dest: /etc/nginx/conf.d/nimbus.conf
+          mode: "0644"
         notify: Reload nginx
     site.yml: |
       ---

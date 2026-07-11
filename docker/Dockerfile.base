@@ -5,6 +5,11 @@ FROM debian:13
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Reconcile Debian 13's stock nginx.conf with the missions' conf.d drop-ins.
+# See the file itself for the full reasoning. Installed before any apt run so
+# it also covers nginx installed later by a learner's playbook.
+COPY apt-99-nimbus-nginx /etc/apt/apt.conf.d/99-nimbus-nginx
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus \
         openssh-server sudo \

@@ -24,8 +24,10 @@ briefing: |
   > Ansible's JSON protocol, discovers everything, groups included. the
   > yaml file retires from fleet duty today.
 
-  Write `~/nimbus/inventory/nimbus_docker.py`: your containers ARE the
-  inventory. New hosts appear in ansible the moment they exist.
+  Write `~/nimbus/inventory/10-nimbus_docker.py`: your containers ARE the
+  inventory. New hosts appear in ansible the moment they exist. (The `10-`
+  buys you nothing today — it reserves a spot in the load order for the next
+  mission, when `inventory/` becomes a directory of several sources.)
 
 explainer: |
   **The protocol.** A dynamic inventory is any executable that answers:
@@ -46,7 +48,7 @@ explainer: |
     never called — return `{}` for politeness).
 
   Ansible treats the script's *output* exactly like a parsed yaml
-  inventory: `ansible-playbook -i inventory/nimbus_docker.py site.yml`.
+  inventory: `ansible-playbook -i inventory/10-nimbus_docker.py site.yml`.
 
   **Your data source.** Every fleet container carries labels and a
   published SSH port. Two useful CLI shapes (both emit clean JSON):
@@ -68,14 +70,14 @@ explainer: |
   already knows.
 
 objectives:
-  - "Executable `~/nimbus/inventory/nimbus_docker.py` (shebang + chmod +x) speaking the protocol: `--list` with `_meta.hostvars`, `--host` returning `{}`"
+  - "Executable `~/nimbus/inventory/10-nimbus_docker.py` (shebang + chmod +x) speaking the protocol: `--list` with `_meta.hostvars`, `--host` returning `{}`"
   - "It discovers ALL FIVE running boxes with correct ports, builds groups from the `quest.groups` labels (web, db, loadbalancers, production), and ships `ansible_user`/key under `all.vars`"
-  - "`ansible all -i inventory/nimbus_docker.py -m ping` → five pongs, including the two boxes no yaml file has ever heard of"
-  - "Sanity-inspect it like any inventory: `ansible-inventory -i inventory/nimbus_docker.py --graph`"
+  - "`ansible all -i inventory/10-nimbus_docker.py -m ping` → five pongs, including the two boxes no yaml file has ever heard of"
+  - "Sanity-inspect it like any inventory: `ansible-inventory -i inventory/10-nimbus_docker.py --graph`"
 
 hints:
   - "Skeleton: run `docker ps --filter label=quest.managed=true --format '{{json .}}'` via subprocess, json.loads each line. Labels come as a comma-string in the Ports/Labels fields — `docker inspect $(docker ps -q ...)` is easier: one call, full JSON, labels as a dict, ports under NetworkSettings.Ports['22/tcp'][0].HostPort."
-  - "Build a dict: for each container, name = labels['quest.host']; for each g in labels['quest.groups'].split(','): inv.setdefault(g, {'hosts': []})['hosts'].append(name). Then _meta.hostvars[name] = {'ansible_host': '127.0.0.1', 'ansible_port': int(port)}. Print json.dumps of it when sys.argv[1] == '--list'. Test the script alone first: ./inventory/nimbus_docker.py --list | python3 -m json.tool"
+  - "Build a dict: for each container, name = labels['quest.host']; for each g in labels['quest.groups'].split(','): inv.setdefault(g, {'hosts': []})['hosts'].append(name). Then _meta.hostvars[name] = {'ansible_host': '127.0.0.1', 'ansible_port': int(port)}. Print json.dumps of it when sys.argv[1] == '--list'. Test the script alone first: ./inventory/10-nimbus_docker.py --list | python3 -m json.tool"
   - |
     A working core (fill in argv handling and the key path):
     ```python
@@ -102,36 +104,36 @@ checks:
   - id: script-executable
     desc: "the script exists and is executable"
     type: local_command
-    cmd: "test -x inventory/nimbus_docker.py"
+    cmd: "test -x inventory/10-nimbus_docker.py"
     expect: {rc: 0}
-    fail: "carol: inventory/nimbus_docker.py is missing or not chmod +x. Ansible runs inventory scripts as programs — no exec bit, no inventory."
+    fail: "carol: inventory/10-nimbus_docker.py is missing or not chmod +x. Ansible runs inventory scripts as programs — no exec bit, no inventory."
   - id: list-protocol
     desc: "--list emits valid JSON with _meta and all five hosts"
     type: local_command
-    cmd: "./inventory/nimbus_docker.py --list | python3 -c 'import sys,json; d=json.load(sys.stdin); assert \"_meta\" in d and \"hostvars\" in d[\"_meta\"]; hv=d[\"_meta\"][\"hostvars\"]; missing=[h for h in [\"web01\",\"web02\",\"web03\",\"db01\",\"lb01\"] if h not in hv]; assert not missing, f\"missing {missing}\"; print(\"ok\")'"
+    cmd: "./inventory/10-nimbus_docker.py --list | python3 -c 'import sys,json; d=json.load(sys.stdin); assert \"_meta\" in d and \"hostvars\" in d[\"_meta\"]; hv=d[\"_meta\"][\"hostvars\"]; missing=[h for h in [\"web01\",\"web02\",\"web03\",\"db01\",\"lb01\"] if h not in hv]; assert not missing, f\"missing {missing}\"; print(\"ok\")'"
     expect: {rc: 0, stdout_contains: "ok"}
     fail: "carol: --list output is invalid JSON, lacks _meta.hostvars, or doesn't discover all five boxes. Run it by hand piped through python3 -m json.tool and look."
   - id: groups-from-labels
     desc: "groups web/db/loadbalancers materialize from labels"
     type: local_command
-    cmd: "ansible-inventory -i inventory/nimbus_docker.py --graph"
+    cmd: "ansible-inventory -i inventory/10-nimbus_docker.py --graph"
     expect: {rc: 0, stdout_contains: ["@web", "@db", "@loadbalancers", "web03", "lb01"]}
     fail: "dana: the graph is missing groups or members. The quest.groups label is a comma-separated list — every entry becomes a group. Split, don't assume one."
   - id: five-pongs
     desc: "the whole discovered fleet pongs — including the newborns"
     type: ansible_ping
-    inventory: "inventory/nimbus_docker.py"
+    inventory: "inventory/10-nimbus_docker.py"
     pattern: all
     fail: "dana: ping through the script fails somewhere. If web03/lb01 are unreachable, the ansible_port mapping is wrong — inspect NetworkSettings.Ports, don't guess arithmetic. If ALL fail, all.vars probably lost the user/key."
   - id: host-flag-polite
     desc: "--host answers politely (empty JSON)"
     type: local_command
-    cmd: "./inventory/nimbus_docker.py --host web01 | python3 -c 'import sys,json; json.load(sys.stdin); print(\"ok\")'"
+    cmd: "./inventory/10-nimbus_docker.py --host web01 | python3 -c 'import sys,json; json.load(sys.stdin); print(\"ok\")'"
     expect: {rc: 0, stdout_contains: "ok"}
     fail: "carol: --host should emit valid JSON (empty {} is fine since _meta covers hostvars). Yours emits nothing or noise, and some tools DO call it."
 
 solution: |
-  `~/nimbus/inventory/nimbus_docker.py` (chmod +x):
+  `~/nimbus/inventory/10-nimbus_docker.py` (chmod +x):
   ```python
   #!/usr/bin/env python3
   """Nimbus dynamic inventory: the Docker daemon is the source of truth."""
@@ -175,9 +177,9 @@ solution: |
   ```
 
   ```bash
-  chmod +x inventory/nimbus_docker.py
-  ansible-inventory -i inventory/nimbus_docker.py --graph
-  ansible all -i inventory/nimbus_docker.py -m ping    # five pongs
+  chmod +x inventory/10-nimbus_docker.py
+  ansible-inventory -i inventory/10-nimbus_docker.py --graph
+  ansible all -i inventory/10-nimbus_docker.py -m ping    # five pongs
   ```
 
   **Commentary.** Read what you just deleted: the whole category of "we
@@ -203,7 +205,7 @@ debrief: |
 
 autoplay:
   files:
-    inventory/nimbus_docker.py: |
+    inventory/10-nimbus_docker.py: |
       #!/usr/bin/env python3
       """Nimbus dynamic inventory: the Docker daemon is the source of truth."""
       import json
@@ -244,5 +246,5 @@ autoplay:
           else:
               print(json.dumps({}))
   commands:
-    - "chmod +x inventory/nimbus_docker.py"
-    - "ansible all -i inventory/nimbus_docker.py -m ping"
+    - "chmod +x inventory/10-nimbus_docker.py"
+    - "ansible all -i inventory/10-nimbus_docker.py -m ping"

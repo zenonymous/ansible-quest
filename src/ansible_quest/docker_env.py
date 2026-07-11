@@ -142,6 +142,14 @@ def _compose(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess
 def down() -> None:
     if config.compose_file().exists():
         _compose(["down", "-v", "--remove-orphans"], timeout=300)
+    # A crashed run — or one from a different QUEST_HOME, as under autoplay —
+    # leaves containers behind that no compose file here describes. Their names
+    # are fixed, so the next `up` would silently adopt them, dirty state and
+    # all. Sweep by label so a fleet always starts from a clean slate.
+    stale = _run(["docker", "ps", "-aq", "--filter", "label=quest.managed=true"],
+                 timeout=30, check=False).stdout.split()
+    if stale:
+        _run(["docker", "rm", "-f", *stale], timeout=120, check=False)
 
 
 def running_hosts() -> set[str]:

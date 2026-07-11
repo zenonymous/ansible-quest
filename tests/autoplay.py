@@ -14,8 +14,10 @@ Usage:
   tests/autoplay.py --mission act2-03
   tests/autoplay.py --keep            # keep workspace + containers on exit
 
-State is fully isolated: a temp QUEST_HOME (fresh SSH key) and a temp
-workspace. Your own quest progress and ~/nimbus are untouched.
+State is fully isolated: a temp HOME containing a temp QUEST_HOME (fresh SSH
+key), plus a temp workspace. Your own quest progress and ~/nimbus are
+untouched. HOME moves too because mission inventories name the key by its
+real path, `~/.ansible-quest/keys/id_ed25519`.
 """
 
 from __future__ import annotations
@@ -43,12 +45,18 @@ def die(msg: str) -> None:
 
 
 def setup_isolated_env(tmp: Path) -> Path:
-    qhome = tmp / "qhome"
+    # Missions hand the learner inventories that name the key by its real path,
+    # `~/.ansible-quest/keys/id_ed25519`. So HOME has to move together with
+    # QUEST_HOME: otherwise Ansible expands `~` to the developer's own home and
+    # offers their real key to containers that only trust this throwaway one.
+    home = tmp / "home"
+    qhome = home / ".ansible-quest"
     (qhome / "keys").mkdir(parents=True)
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "quest-autoplay",
          "-f", str(qhome / "keys" / "id_ed25519")],
         check=True)
+    os.environ["HOME"] = str(home)
     os.environ["QUEST_HOME"] = str(qhome)
     workspace = tmp / "nimbus"
     workspace.mkdir()

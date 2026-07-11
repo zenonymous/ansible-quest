@@ -59,9 +59,19 @@ explainer: |
       pre_build_image: true
   provisioner:
     name: ansible
+    env:
+      # so converge.yml can say `roles: [nimbus_motd]`
+      ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
   verifier:
     name: ansible
   ```
+
+  That `ANSIBLE_ROLES_PATH` earns its keep. You run `molecule test` from
+  inside the role, so Ansible searches for roles relative to the *scenario*
+  directory — and `nimbus_motd` is two levels up. Point the roles path at the
+  role's parent (`roles/`) and `converge.yml` can name the role normally.
+  Skip it and molecule dies at the `syntax` step with "the role 'nimbus_motd'
+  was not found", before a single container starts.
 
   **verify.yml** is just a playbook — usually `ansible.builtin.stat` /
   `slurp` + **`ansible.builtin.assert`**:
@@ -173,6 +183,8 @@ solution: |
       command: sleep infinity
   provisioner:
     name: ansible
+    env:
+      ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
   verifier:
     name: ansible
   ```
@@ -241,6 +253,8 @@ autoplay:
           command: sleep infinity
       provisioner:
         name: ansible
+        env:
+          ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
       verifier:
         name: ansible
     roles/nimbus_motd/molecule/default/converge.yml: |

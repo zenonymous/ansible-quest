@@ -78,7 +78,7 @@ explainer: |
   wants.
 
 objectives:
-  - "`group_vars/web.yml` gains `app_release: \"v2\"`; the release lands as `/var/www/html/release.txt` containing that value (this is our stand-in artifact — the real app arrives in Act 6)"
+  - "`inventory/group_vars/web.yml` gains `app_release: \"v2\"` — beside the inventory, because Ansible reads group_vars adjacent to the playbook or the inventory, and `act5/rollout.yml` is next to neither; the release lands as `/var/www/html/release.txt` containing that value (this is our stand-in artifact — the real app arrives in Act 6)"
   - "`~/nimbus/act5/rollout.yml`: hosts web, `serial: 1`, pre_task logs `START <host> <epoch>` and post_tasks health-gate (uri, expect 200) then log `END <host> <epoch>` — both logs appended to `/var/log/nimbus/rollout.log` ON lb01 (create the dir/file run_once in pre_tasks)"
   - "Run it. All three web boxes on v2, and lb01's log reads START/END, START/END, START/END — never two hosts interleaved (carol WILL parse it)"
   - "nginx must be serving before the health gate can mean anything — keep the web role/tasks converged (site.yml runs fine on the fresh fleet first)"
@@ -161,7 +161,9 @@ checks:
     fail: "carol: the witness log fails my audit (details above in 'observed'). Interleaving = no serial. Unfinished pairs = END before the health gate, or a run you interrupted — reset and roll again."
 
 solution: |
-  `group_vars/web.yml` gains:
+  `inventory/group_vars/web.yml` (beside the inventory directory you built in
+  "Group Therapy" — root `group_vars/` is adjacent to `site.yml`, but nothing
+  under `act5/` can see it):
   ```yaml
   app_release: "v2"
   ```
@@ -236,8 +238,10 @@ debrief: |
 
 autoplay:
   files:
-    group_vars/web.yml: |
-      banner_text: "Nimbus Labs. Role: web tier."
+    # Beside the inventory, not the repo root: act5-03 turned `inventory` into a
+    # directory, and Ansible only reads group_vars adjacent to the playbook or
+    # to the inventory. Root group_vars/ reaches site.yml but not act5/*.yml.
+    inventory/group_vars/web.yml: |
       app_release: "v2"
     act5/rollout.yml: |
       ---

@@ -147,7 +147,7 @@ def test_workspace_scan_absent(tmp_path):
     assert ok, "excluded globs are exempt"
 
 
-def test_run_check_never_raises(tmp_path):
+def test_run_check_never_raises(tmp_path, monkeypatch):
     """A broken check definition fails the check, not the game."""
     m = _mission_stub()
     result = checks.run_check(
@@ -155,10 +155,14 @@ def test_run_check_never_raises(tmp_path):
          "expect": {"rc": 0}, "fail": "f"},
         m, tmp_path)
     assert result.passed
+    # Point the container name at one that cannot exist, so the unreachable-host
+    # path is exercised whether or not Docker is installed and a fleet is up.
+    # (Keyed off the real prefix, this test failed against a live web01.)
+    monkeypatch.setattr(config, "CONTAINER_PREFIX", "quest-absent-")
     result = checks.run_check(
         {"id": "x", "desc": "d", "type": "pkg", "host": "web01", "pkg": "nginx",
          "fail": "f"},
-        m, tmp_path)  # docker not available here -> must fail gracefully
+        m, tmp_path)  # no such container -> must fail gracefully
     assert not result.passed
     assert result.detail  # says WHY
 

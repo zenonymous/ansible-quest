@@ -55,15 +55,19 @@ explainer: |
   └── tasks: nginx present, default site absent, conf installed → reload
 
   site.yml               gains two plays (web→nimbus_app, loadbalancers→nimbus_lb)
-  group_vars/web/vault.yml    app_db_password (5.1 — note web.yml must
-                              become web/vars.yml when web/ becomes a dir)
+  inventory/group_vars/web/vault.yml   app_db_password (5.1 — note web.yml
+                              must become web/vars.yml when web/ becomes a
+                              dir, and it lives beside the inventory: only
+                              root playbooks see root group_vars, and
+                              act6/release.yml is not one)
   act6/release.yml       the rolling deploy: serial 1, START/END witness
                          on lb01, uri health gate on :8080 (5.5 verbatim,
                          pointed at the app port, gate checks the RELEASE)
   ```
 
   Ship v1 with `site.yml` converged fleet-wide, then bump `app_release`
-  to `v2-final` in group_vars and roll it with the release play.
+  to `v2-final` in `inventory/group_vars/web/vars.yml` and roll it with the
+  release play.
 
   Deployment details you'd otherwise burn time on:
   - the fleet shares a network where **container names resolve** — so the
@@ -81,16 +85,16 @@ explainer: |
     good plumbing feels like.
 
 objectives:
-  - "Vault: `group_vars/web/vault.yml` (encrypted) with `app_db_password: n1mbus-serieA-db-pw` — the secret appears in NO plaintext repo file (migrate web.yml → web/vars.yml)"
+  - "Vault: `inventory/group_vars/web/vault.yml` (encrypted) with `app_db_password: n1mbus-serieA-db-pw` — the secret appears in NO plaintext repo file (migrate web.yml → web/vars.yml, beside the inventory so `act6/release.yml` can see it)"
   - "`roles/nimbus_app`: templated python server (JSON: host/release/db) + env file (0600, vaulted password, DB_HOST=db01) + systemd unit, enabled+started, restart-on-change handlers"
   - "`roles/nimbus_lb` on lb01: nginx, default site gone, upstream generated from `groups['web']`, reload handler — port 80 round-robins the backends"
-  - "site.yml converges the WHOLE company idempotently; `ansible-lint site.yml` is silent"
+  - "site.yml converges the WHOLE company idempotently; `ansible-lint site.yml` is silent — including a `.ansible-lint` that adopts the nimbus short-var-name convention (skip `var-naming[no-role-prefix]`), because a clean lint run is one whose rules the team actually agreed to"
   - "Then: bump `app_release` to `v2-final` and roll it with `act6/release.yml` — serial 1, witness log on lb01, health gate asserting the new release on :8080"
   - "Nobody SSHes into anything. priya has the horn ready."
 
 hints:
   - "Build order that avoids yak-stacks: (1) vault + vars migration, (2) nimbus_app role, converge JUST it (limit: ansible-playbook site.yml --limit web), curl a backend on :8080 via an ad-hoc uri task if curious, (3) nimbus_lb role, converge lb01, curl-loop it, (4) lint pass, (5) the rolling release. Test each layer before the next — composition debugging is layer isolation."
-  - "Classic snags: upstream says 502 → app service isn't listening (systemctl status nimbus-app via ad-hoc — is the unit's ExecStart path right?); lb serves the nginx default page → default site still enabled (state: absent the symlink + reload); lint gripes about file modes → every template/copy gets an explicit mode; handler loops daemon_reload → it belongs in the HANDLER, not as its own always-changed task."
+  - "Classic snags: upstream says 502 → app service isn't listening (systemctl status nimbus-app via ad-hoc — is the unit's ExecStart path right?); lb serves the nginx default page → default site still enabled (state: absent the symlink + reload); lint gripes about file modes → every template/copy gets an explicit mode; lint wants role-name prefixes on every var → the roles use short names on purpose, so a repo-root `.ansible-lint` with `skip_list: [var-naming[no-role-prefix]]` records that as policy (fix real findings, don't skip them); handler loops daemon_reload → it belongs in the HANDLER, not as its own always-changed task."
   - |
     The two trickiest templates:
     ```jinja
@@ -139,7 +143,7 @@ checks:
     desc: "the db password lives ONLY in vault ciphertext"
     type: workspace_scan_absent
     pattern: "n1mbus-serieA-db-pw"
-    fail: "carol: the capstone secret is in a plaintext repo file. On GRADUATION DAY. Vault it (group_vars/web/vault.yml), scrub the plaintext, breathe."
+    fail: "carol: the capstone secret is in a plaintext repo file. On GRADUATION DAY. Vault it (inventory/group_vars/web/vault.yml), scrub the plaintext, breathe."
   - id: secret-deployed-locked
     desc: "app.env on every web box: real password, mode 0600, root"
     type: file_contains
@@ -174,7 +178,13 @@ checks:
     desc: "twelve requests through lb01 reach all THREE backends"
     type: command
     host: lb01
-    cmd: "for i in $(seq 1 12); do curl -s http://127.0.0.1/; echo; done | grep -o '\"host\": \"[^\"]*\"' | sort -u | wc -l"
+    # Retry for a bit: an app restarted during the serial roll can still be
+    # binding its port when the lb first proxies to it, and nginx then parks
+    # that backend for fail_timeout (10s default) after one failed request.
+    # In steady state this samples 3 immediately; the loop just absorbs that
+    # warmup so the check times the fleet, not the last reload.
+    cmd: "for t in $(seq 1 25); do n=$(for i in $(seq 1 12); do curl -s http://127.0.0.1/; done | grep -o '\"host\": \"[^\"]*\"' | sort -u | wc -l); [ \"$n\" -ge 3 ] && break; sleep 1; done; echo \"$n\""
+    timeout: 120
     expect: {rc: 0, stdout_regex: "^3$"}
     fail: "carol: the lb isn't spreading across all three backends (I count distinct hosts in 12 hits). A missing upstream entry means the template didn't loop over groups['web'] — typed lists strike again."
   - id: witness-audit
@@ -302,7 +312,7 @@ solution: |
 
   ```bash
   ansible-playbook site.yml && ansible-playbook site.yml   # converge, prove changed=0
-  # bump app_release: "v2-final" in group_vars/web/vars.yml
+  # bump app_release: "v2-final" in inventory/group_vars/web/vars.yml
   ansible-playbook act6/release.yml
   ansible-lint site.yml
   ```
@@ -339,7 +349,15 @@ debrief: |
 
 autoplay:
   files:
-    group_vars/web/vars.yml: |
+    .ansible-lint: |
+      # The nimbus roles use short, domain-named variables (app_port,
+      # motd_text) as a house convention rather than <role>_ prefixes.
+      # Everything else stays on ansible-lint's defaults.
+      skip_list:
+        - var-naming[no-role-prefix]
+    # Beside the inventory: act6/release.yml is not adjacent to the repo root,
+    # so root group_vars/ is invisible to it. See act5-05.
+    inventory/group_vars/web/vars.yml: |
       banner_text: "Nimbus Labs. Role: web tier."
       app_release: "v2-final"
     roles/nimbus_app/defaults/main.yml: |
@@ -530,7 +548,9 @@ autoplay:
             ansible.builtin.shell: 'echo "END {{ inventory_hostname }} $(date +%s)" >> /var/log/nimbus/rollout.log'
             delegate_to: lb01
   commands:
-    - "rm -f group_vars/web.yml"
-    - "printf 'app_db_password: n1mbus-serieA-db-pw\\n' > /tmp/.qv2.yml && ansible-vault encrypt --output group_vars/web/vault.yml /tmp/.qv2.yml && rm /tmp/.qv2.yml"
+    # web/ replaces web.yml: drop the old file in both group_vars trees (the
+    # root one from act3-01, the inventory-adjacent one from act5-05).
+    - "rm -f group_vars/web.yml inventory/group_vars/web.yml"
+    - "printf 'app_db_password: n1mbus-serieA-db-pw\\n' > /tmp/.qv2.yml && ansible-vault encrypt --output inventory/group_vars/web/vault.yml /tmp/.qv2.yml && rm /tmp/.qv2.yml"
     - "ansible-playbook site.yml"
     - "ansible-playbook act6/release.yml"

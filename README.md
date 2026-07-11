@@ -24,7 +24,9 @@ Act 6  Production Hardening      block/rescue, async, lint, molecule, capstone
   `docker-compose` binary (Debian's `docker-compose` package is fine —
   the engine auto-detects which is available)
 - Docker usable without sudo (`sudo usermod -aG docker $USER`, then re-login)
-- Python ≥ 3.10 with `venv`
+- Python ≥ 3.10 with `venv` (Debian/Ubuntu split the stdlib's `ensurepip` into
+  a separate `python3-venv` package; without it a venv gets created with no
+  `pip` inside it)
 - ~2 GB disk for the base image and containers
 
 `setup.sh` checks all of this and prints the exact `apt` commands for
@@ -43,6 +45,9 @@ nested container shenanigans:
   under a nested user namespace;
 - cgroup v2 (Proxmox default) is fine.
 
+Proxmox hosts also tend to hand out an IPv6-only resolver, which breaks the
+base-image build — see [Troubleshooting](#troubleshooting).
+
 If that trade bothers you, a small Debian 13 **VM** runs everything with
 zero caveats. `setup.sh`'s smoke test will tell you immediately whether the
 nested-systemd chain works — it boots a throwaway server and Ansible-pings
@@ -59,6 +64,32 @@ One command: creates a venv at `~/.ansible-quest/venv` with the `quest` CLI
 generates the fleet SSH key, builds the Debian-with-systemd base image, and
 smoke-tests the whole chain (boots a throwaway server, pings it with
 Ansible over SSH, tears it down).
+
+`setup.sh` is safe to re-run at any point; it repairs what it finds.
+
+### Troubleshooting
+
+**The base-image build can't resolve `deb.debian.org`** (`apt` reports
+`Unable to locate package systemd`), even though `docker run … apt-get
+update` works. BuildKit copies the host's `/etc/resolv.conf` into a build
+sandbox verbatim, so if the host's only nameserver is IPv6 — common on
+Proxmox — the sandbox has no route to it. Plain `docker run` escapes this
+because Docker quietly substitutes its own resolvers. `setup.sh` detects the
+failure and retries the build on the host network. To fix it for every
+build, give the daemon IPv4 resolvers in `/etc/docker/daemon.json`:
+
+```json
+{"dns": ["1.1.1.1", "8.8.8.8"]}
+```
+
+then `sudo systemctl restart docker`.
+
+**`~/.ansible-quest/venv/bin/pip: No such file or directory`.** A venv whose
+creation was interrupted keeps its directory but has no `pip` (CPython
+installs pip before writing the activate scripts, so a venv missing both is
+the signature). Current `setup.sh` detects and rebuilds it; older copies
+keyed off the directory alone and stayed wedged forever. Clear it by hand
+with `rm -rf ~/.ansible-quest/venv` and re-run `./setup.sh`.
 
 ## Play
 
@@ -154,6 +185,35 @@ Run `pytest tests/` after editing — it schema-checks every mission and
 cross-checks that process-check paths match what the reference solution
 creates. Then `tests/autoplay.py --mission act2-06` plays just your mission.
 
+Four traps the autoplayer exists to catch — none of them visible by reading
+the mission YAML:
+
+- **A check that Debian already satisfies proves nothing.** The autoplayer
+  asserts every mission has at least one check failing *before* the solution
+  runs, but that gate only needs one — a specific check can still be vacuous.
+  If the objective is "turn X off" and Debian ships X off, stage the opposite
+  so the learner's change is what flips it: per mission in `setup:`, or for
+  the whole fleet in the base image. (Debian 13's nginx sets `server_tokens
+  off;` in the same http block that includes the missions' `conf.d` drop-ins,
+  which both made `version-hidden` vacuous and made `nginx -t` fail on a
+  duplicate directive. `docker/apt-99-nimbus-nginx` strips it on install.)
+- **Probe the same source the fact does.** A `dynamic_file_contains` check
+  compares a file against a shell probe. If the playbook writes
+  `ansible_facts.processor_vcpus` (which counts `/proc/cpuinfo`), the probe
+  must count `/proc/cpuinfo` too — `nproc` reports the CPU *affinity mask*,
+  and the two disagree inside a Proxmox LXC.
+- **The campaign is stateful.** Each mission inherits `~/nimbus` from the
+  ones before it — roles, `ansible.cfg`, `inventory/`. So a mission can only
+  be replayed in order: `autoplay.py --mission act5-05` alone fails for want
+  of act4's role, which is expected, not a bug. It also means an earlier
+  mission can break a later one from a distance (act5-03 makes `inventory` a
+  directory, which moves where `group_vars` must live for act5-05).
+- **Tooling drifts out from under the missions.** Pinned nothing, so
+  `ansible-lint` and `molecule` arrive at whatever version pip resolves.
+  Molecule ≥ 6 stopped injecting `ANSIBLE_ROLES_PATH`, so act6-04's scenario
+  has to set it or `molecule test` dies in the `syntax` step. Only
+  `tests/e2e.sh all` catches this class.
+
 New hosts go in `src/ansible_quest/data/hosts.yaml` (stable SSH/HTTP ports
 and group labels).
 
@@ -171,6 +231,7 @@ rm -rf ~/.ansible-quest ~/.local/bin/quest   # scorched earth, if you must
 ```
 setup.sh                     one-command installer + smoke test
 docker/Dockerfile.base       Debian 13 + systemd + sshd + deploy user
+docker/apt-99-nimbus-nginx   apt hook: drop nginx.conf's stock server_tokens
 src/ansible_quest/
   cli.py                     the `quest` command
   missions.py                mission loading + schema validation

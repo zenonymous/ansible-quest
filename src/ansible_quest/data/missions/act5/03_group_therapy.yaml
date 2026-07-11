@@ -91,7 +91,9 @@ checks:
   - id: constructed-config
     desc: "a constructed plugin config lives in inventory/"
     type: local_command
-    cmd: "grep -l 'plugin:.*constructed' inventory/*.yml inventory/*.yaml 2>/dev/null"
+    # Recurse rather than glob: an unmatched `inventory/*.yaml` reaches grep as
+    # a literal filename, and grep then exits 2 even though it found a match.
+    cmd: "grep -rl 'plugin:.*constructed' inventory/ >/dev/null 2>&1"
     expect: {rc: 0}
     fail: "carol: no inventory/*.yml declaring the constructed plugin. Remember: without the plugin: line it's just a weird empty static inventory."
   - id: cfg-directory
@@ -183,6 +185,7 @@ autoplay:
       host_key_checking = False
       retry_files_enabled = False
       interpreter_python = auto_silent
+      roles_path = roles
       vault_password_file = .vault_pass
   commands:
     - "ansible frontline -m ping"

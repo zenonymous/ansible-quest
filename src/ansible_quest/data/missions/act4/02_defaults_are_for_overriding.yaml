@@ -112,7 +112,9 @@ checks:
     host: web02
     path: /etc/nginx/conf.d/nimbus.conf
     pairs:
-      - {shell: "echo $(( $(nproc) * 400 ))", template: "keepalive_requests {out};"}
+      # Count /proc/cpuinfo like the processor_vcpus fact does, not nproc —
+      # nproc reports the CPU affinity mask, and the two disagree in an LXC.
+      - {shell: "echo $(( $(grep -c '^processor' /proc/cpuinfo) * 400 ))", template: "keepalive_requests {out};"}
     fail: "dana: web02's keepalive isn't cpus×400. The multiplier override rides along in host_vars/web02.yml — and the template must use the VARIABLE, which mission 4.1 already insisted on. Past you had reasons."
   - id: web01-keepalive-default
     desc: "web01 still on the default multiplier"
@@ -120,7 +122,9 @@ checks:
     host: web01
     path: /etc/nginx/conf.d/nimbus.conf
     pairs:
-      - {shell: "echo $(( $(nproc) * 250 ))", template: "keepalive_requests {out};"}
+      # Count /proc/cpuinfo like the processor_vcpus fact does, not nproc —
+      # nproc reports the CPU affinity mask, and the two disagree in an LXC.
+      - {shell: "echo $(( $(grep -c '^processor' /proc/cpuinfo) * 250 ))", template: "keepalive_requests {out};"}
     fail: "dana: web01 drifted off the default multiplier — did the override land in group_vars/web.yml instead of host_vars/web02.yml? Scope the exception to the exception."
   - id: idempotent
     desc: "site.yml still re-runs clean"
