@@ -34,8 +34,10 @@ Remember when deploying meant Gerald SSH-ing into boxes at 2am with a
 thermos of coffee and a prayer? Yeah. Me neither.
 
 Inventory as data. Playbooks in git. Secrets in vault. Rolling updates that
-don't page anyone. You didn't just put out the fires — you built a company
-where the fires don't start.
+don't page anyone. A fleet that hardens, patches and audits itself at night,
+and a handover that fit in one command. You didn't just put out the fires —
+you built a company where the fires don't start, then taught it to hold the
+extinguisher. Sam hasn't SSH'd into anything. Sam never will.
 
 Gerald sent a postcard from a beach somewhere. It just says *"finally"*.
 

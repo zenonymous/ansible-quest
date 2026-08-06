@@ -149,6 +149,11 @@ def main() -> None:
                 p = workspace / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(content)
+                if content.startswith("#!"):
+                    # prior missions' commands (e.g. chmod +x on the act5
+                    # inventory script) are not replayed — restore the exec
+                    # bit or every later standalone mission loses inventory
+                    p.chmod(0o755)
         selected = [target]
     elif args.acts == "all":
         selected = all_missions

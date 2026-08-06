@@ -1,0 +1,265 @@
+id: act7-04
+act: 7
+n: 4
+title: "Patch Me If You Can"
+concept: "Patch policy as code: unattended-upgrades, enabling systemd timers, apt hygiene"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 09:04
+  >
+  > **carol:** Meridian questionnaire, item twelve: "describe your patch
+  > management process, including timelines for security updates." I need
+  > an answer that is not, and dana I'm quoting your first draft, "we
+  > apt-get upgrade when something feels weird."
+  >
+  > **dana:** in my defense, it has historically worked.
+  >
+  > **carol:** it has historically been *luck* again. I looked at the
+  > boxes: the apt maintenance timers are DISABLED — someone (rhymes with
+  > herald) turned them off in the base image days, probably because a
+  > 4am upgrade once restarted something during one of his 4am… whatever
+  > those were. so nothing patches, ever, unless a human remembers.
+  >
+  > **dana:** new hire: give carol a sentence she can write in good
+  > conscience. **unattended-upgrades** on every box, configured to
+  > actually run, with apt's systemd timers switched back on. security
+  > patches land daily, humans land nowhere in the loop.
+
+  Patch policy becomes three declarations: a package, a config file, and
+  two **systemd timers** — plus the lesson that "enabled" and "running"
+  are different axes for timers too.
+
+explainer: |
+  **How Debian patches itself when you let it.** Three pieces, all of
+  which must agree:
+
+  1. **The `unattended-upgrades` package** — the actor. It knows how to
+     apply security updates safely (its default config already selects
+     the security origin; you can tune blacklists, reboot behavior, mail).
+
+  2. **`/etc/apt/apt.conf.d/20auto-upgrades`** — the switch. Two lines of
+     apt configuration that tell the periodic machinery to refresh lists
+     and run the upgrader:
+
+     ```
+     APT::Periodic::Update-Package-Lists "1";
+     APT::Periodic::Unattended-Upgrade "1";
+     ```
+
+     (The package can generate this via `dpkg-reconfigure`, but you're
+     past clicking things — it's two lines, declare them with `copy`.)
+
+  3. **The `apt-daily.timer` and `apt-daily-upgrade.timer` systemd
+     timers** — the clock. Timers are units like services: they can be
+     enabled/disabled, started/stopped, and *nothing above them matters
+     if they're off*. Ours are off. Check a box yourself:
+
+     ```bash
+     systemctl is-enabled apt-daily.timer      # "disabled" — the smoking gun
+     systemctl list-timers                     # what WILL run, and when
+     ```
+
+     The module treatment is the one you know from services — timers are
+     just units whose job is scheduling other units:
+
+     ```yaml
+     - name: Apt maintenance timers on
+       ansible.builtin.systemd_service:
+         name: "{{ item }}"
+         enabled: true       # survives reboots
+         state: started      # and is armed right now
+       loop:
+         - apt-daily.timer
+         - apt-daily-upgrade.timer
+     ```
+
+  **Why timers here, not cron?** Yesterday's jobs were ours, so we chose
+  cron.d. The apt machinery *ships as timers* — with randomized delays so
+  a thousand Debian boxes don't stampede the mirrors at the same second.
+  Rule of thumb: manage the mechanism the package provides; don't
+  re-plumb it into your favorite one.
+
+  **The rest of apt hygiene** rounds out the answer: the same play that
+  guarantees patching can sweep leftovers with `apt`'s `autoremove` and
+  `autoclean` options — orphaned dependencies and stale package caches,
+  the crumbs a long-lived fleet accumulates:
+
+  ```yaml
+  - name: Sweep orphaned packages and stale caches
+    ansible.builtin.apt:
+      autoremove: true
+      autoclean: true
+  ```
+
+  (What we're deliberately NOT doing today: a fleet-wide `upgrade: dist`
+  from the play. Big-bang upgrades are a *rollout* — that's serial + health
+  gates territory, and you graduated from that school already. Unattended
+  security patches + deliberate rollouts is the grown-up split.)
+
+objectives:
+  - "`~/nimbus/act7/patchday.yml` on ALL boxes: `unattended-upgrades` installed (apt module, update the cache)"
+  - "`/etc/apt/apt.conf.d/20auto-upgrades` (0644) sets `Update-Package-Lists \"1\"` and `Unattended-Upgrade \"1\"`"
+  - "Both `apt-daily.timer` and `apt-daily-upgrade.timer`: **enabled AND started** on every box"
+  - "The same play sweeps with autoremove + autoclean"
+  - "Re-run: changed=0 — patch policy is a state, not an event"
+
+hints:
+  - "Four tasks: apt (name: unattended-upgrades, state: present, update_cache: true), copy (the two Periodic lines, dest /etc/apt/apt.conf.d/20auto-upgrades, mode 0644), systemd_service looping the two timers (enabled: true, state: started), apt again (autoremove: true, autoclean: true). Check the sad before-state: ansible all -m command -a 'systemctl is-enabled apt-daily.timer' --become"
+  - "If a timer task errors with 'Could not find the requested service': you wrote apt-daily without .timer — the unit NAME includes the suffix, and without it systemd looks for a .service. If is-enabled still says disabled after your run, you set state: started but not enabled: true — running-now and starting-at-boot are separate axes (same lesson as services in act 2)."
+  - |
+    The config file task, exactly:
+    ```yaml
+    - name: Periodic apt machinery switched on
+      ansible.builtin.copy:
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+    ```
+    (The quotes around "1" are apt.conf syntax — keep them.)
+
+checks:
+  - id: upgrader-installed
+    desc: "unattended-upgrades is installed on every box"
+    type: pkg
+    hosts: [all]
+    pkg: unattended-upgrades
+    fail: "carol: unattended-upgrades isn't installed on a box. The actor has to exist before the schedule means anything — apt module, state: present, hosts: all."
+  - id: periodic-config
+    desc: "20auto-upgrades enables list updates and the upgrader"
+    type: file_contains
+    hosts: [all]
+    path: /etc/apt/apt.conf.d/20auto-upgrades
+    patterns: ["APT::Periodic::Update-Package-Lists \"1\"", "APT::Periodic::Unattended-Upgrade \"1\""]
+    fail: "carol: /etc/apt/apt.conf.d/20auto-upgrades is missing or doesn't set both Periodic switches to \"1\". Package installed + machinery off = a smoke detector with no battery."
+  - id: timers-enabled
+    desc: "both apt timers are enabled (survive reboots) everywhere"
+    type: command
+    hosts: [all]
+    cmd: "systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer"
+    expect: {rc: 0, stdout_not_regex: "disabled"}
+    fail: "dana: a box still reports an apt timer as disabled. Gerald's legacy lives on until enabled: true lands — and remember the unit name ends in .timer."
+  - id: timers-running
+    desc: "…and armed right now (active), not just at next boot"
+    type: command
+    hosts: [all]
+    cmd: "systemctl is-active apt-daily.timer apt-daily-upgrade.timer"
+    expect: {rc: 0}
+    fail: "dana: an apt timer is enabled but not ACTIVE on a box. enabled: true arms the next boot; state: started arms *now*. Patch policy that begins at the next reboot is a policy with a hole in it."
+  - id: idempotent
+    desc: "patch policy re-runs clean"
+    type: playbook_idempotent
+    playbook: "act7/patchday.yml"
+    fail: "dana: not changed=0 on re-run. The usual suspect here is the sweep task — autoremove/autoclean only report changed when they actually removed something, so look above it at the timers or the copy."
+
+solution: |
+  `~/nimbus/act7/patchday.yml`:
+  ```yaml
+  ---
+  - name: Patch policy (Meridian audit, item 12)
+    hosts: all
+    become: true
+    tasks:
+      - name: The unattended upgrader is installed
+        ansible.builtin.apt:
+          name: unattended-upgrades
+          state: present
+          update_cache: true
+
+      - name: Periodic apt machinery switched on
+        ansible.builtin.copy:
+          content: |
+            APT::Periodic::Update-Package-Lists "1";
+            APT::Periodic::Unattended-Upgrade "1";
+          dest: /etc/apt/apt.conf.d/20auto-upgrades
+          owner: root
+          group: root
+          mode: "0644"
+
+      - name: Apt maintenance timers on
+        ansible.builtin.systemd_service:
+          name: "{{ item }}"
+          enabled: true
+          state: started
+        loop:
+          - apt-daily.timer
+          - apt-daily-upgrade.timer
+
+      - name: Sweep orphaned packages and stale caches
+        ansible.builtin.apt:
+          autoremove: true
+          autoclean: true
+  ```
+
+  **Commentary.** Notice the anatomy of the answer carol gets to write:
+  *actor* (package) + *policy* (config file) + *clock* (timers), each a
+  separate declaration, each independently checkable. When patching
+  "mysteriously stops working" on some future fleet, that decomposition
+  is your debugging map — nine times out of ten it's the clock, because
+  timers are the piece nobody greps for. And the restraint matters as
+  much as the action: security patches flow automatically, but version
+  *upgrades* stay deliberate, serialized, health-gated rollouts. Automate
+  the routine; ceremonialize the risky.
+
+debrief: |
+  > **carol:** item twelve now reads: "security updates are applied daily
+  > via unattended-upgrades; the mechanism is declared in version control
+  > and its timers are verified continuously." I've read that sentence
+  > four times. it's beautiful. it's TRUE. those are usually a tradeoff.
+  >
+  > **bob:** list-timers shows apt-daily queued tonight with its random
+  > splay. the fleet patches itself while we sleep. what a time.
+  >
+  > **dana:** that's the last *fix-shaped* audit item. what's left is
+  > weirder: Meridian wants a "system inventory with asset attributes" —
+  > per box: what it is, what tier, what it runs. carol wants the boxes
+  > to answer that THEMSELVES. tomorrow the fleet learns who it is. I'm
+  > told this is not a wellness thing either.
+
+  What you learned: patch policy as actor+policy+clock, systemd timers as
+  first-class units (enabled ≠ started, name includes .timer), and apt
+  hygiene via autoremove/autoclean.
+
+autoplay:
+  files:
+    act7/patchday.yml: |
+      ---
+      - name: Patch policy (Meridian audit, item 12)
+        hosts: all
+        become: true
+        tasks:
+          - name: The unattended upgrader is installed
+            ansible.builtin.apt:
+              name: unattended-upgrades
+              state: present
+              update_cache: true
+
+          - name: Periodic apt machinery switched on
+            ansible.builtin.copy:
+              content: |
+                APT::Periodic::Update-Package-Lists "1";
+                APT::Periodic::Unattended-Upgrade "1";
+              dest: /etc/apt/apt.conf.d/20auto-upgrades
+              owner: root
+              group: root
+              mode: "0644"
+
+          - name: Apt maintenance timers on
+            ansible.builtin.systemd_service:
+              name: "{{ item }}"
+              enabled: true
+              state: started
+            loop:
+              - apt-daily.timer
+              - apt-daily-upgrade.timer
+
+          - name: Sweep orphaned packages and stale caches
+            ansible.builtin.apt:
+              autoremove: true
+              autoclean: true
+  commands:
+    - "ansible-playbook act7/patchday.yml"

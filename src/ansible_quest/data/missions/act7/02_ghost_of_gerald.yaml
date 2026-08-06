@@ -1,0 +1,319 @@
+id: act7-02
+act: 7
+n: 2
+title: "The Ghost of Gerald"
+concept: "Access review: removing users safely, sudoers with visudo validation, register+loop remediation"
+hosts: [web01, web02, web03, db01, lb01]
+
+setup:
+  - host: web01
+    cmd: &gerald_account |
+      useradd -m -s /bin/bash gerald || true
+      install -d -m 700 -o gerald -g gerald /home/gerald/.ssh
+      echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGerardsOldLaptopKeyThatNobodyCanFindAnymore gerald@laptop' > /home/gerald/.ssh/authorized_keys
+      chown gerald:gerald /home/gerald/.ssh/authorized_keys && chmod 600 /home/gerald/.ssh/authorized_keys
+      echo 'gerald ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/gerald && chmod 440 /etc/sudoers.d/gerald
+      mkdir -p /opt/nimbus/bin
+      printf '#!/bin/bash\n# quick fixer, do not delete -- g.\necho fixed\n' > /opt/nimbus/bin/gerald-fixit.sh
+      chmod 777 /opt/nimbus/bin/gerald-fixit.sh
+      echo 'misc notes' > /opt/nimbus/gerald-notes.txt && chmod 666 /opt/nimbus/gerald-notes.txt
+  - host: web02
+    cmd: *gerald_account
+  - host: web03
+    cmd: *gerald_account
+  - host: db01
+    cmd: *gerald_account
+  - host: lb01
+    cmd: *gerald_account
+
+briefing: |
+  > **#ops-fires** — 09:12
+  >
+  > **carol:** questionnaire item seven: "list all accounts with
+  > administrative access and their review date." so I listed them. dana.
+  > you. the deploy automation. and — on every box, with passwordless
+  > sudo, home directory intact, SSH key still authorized —
+  >
+  > **carol:** *gerald.*
+  >
+  > **marcus:** he still WORKS here??
+  >
+  > **carol:** he still has ROOT here, marcus. those are different things
+  > and the second one is worse. his laptop key from 2019 opens every
+  > server we own. also his "fixit" script in /opt/nimbus is
+  > world-WRITABLE, so technically any process on the box can edit a
+  > script that people run as root. I need a moment.
+  >
+  > **dana:** new hire, the whole exorcism, fleet-wide: gerald's account
+  > gone — *with* the home dir and that key. his personal sudoers file
+  > gone. team sudo policy in ONE managed, syntax-validated file. and
+  > audit /opt for world-writable files and fix what you find — with a
+  > play, not a for-loop, because item seven has a review date and the
+  > review is "every time the play runs."
+
+  **Access review as code**: users, sudoers, permissions — declared,
+  validated, and re-checkable forever.
+
+explainer: |
+  **Removing a user is three removals.** `state: absent` deletes the
+  account; the home directory (and the authorized_keys inside it!) needs
+  `remove: true`; and any personal sudoers grant is a separate file you
+  must delete yourself:
+
+  ```yaml
+  - name: Gerald's account is gone, home dir and keys included
+    ansible.builtin.user:
+      name: gerald
+      state: absent
+      remove: true          # ← without this, /home/gerald + his key survive
+
+  - name: Gerald's personal sudo grant is gone
+    ansible.builtin.file:
+      path: /etc/sudoers.d/gerald
+      state: absent
+  ```
+
+  Miss `remove: true` and you've built the spooky variant: an account that
+  doesn't exist but whose SSH key still lies in a directory, waiting for
+  the next `useradd` to resurrect it.
+
+  **Sudoers is config with a checker — you know this drill.** Yesterday it
+  was `sshd -t`; sudo's is `visudo -cf`. Never write a sudoers file
+  without it, because a syntax error in sudoers can lock *everyone* out of
+  sudo on that box:
+
+  ```yaml
+  - name: Team sudo policy (one file, validated, ours)
+    ansible.builtin.copy:
+      content: |
+        # Managed by Ansible — Meridian audit item 7.
+        # Ops team may manage services; nothing else, nobody personal.
+        %nimbus-ops ALL=(ALL) NOPASSWD: /usr/bin/systemctl
+      dest: /etc/sudoers.d/nimbus-ops
+      owner: root
+      group: root
+      mode: "0440"
+      validate: visudo -cf %s
+  ```
+
+  (`%nimbus-ops` is a *group* grant — policy names a team, not humans, so
+  the next hire is a `groups:` entry, not a sudoers edit.)
+
+  **Audit-then-fix: register + loop.** "Find every world-writable file
+  under /opt and fix it" is a *discovery* problem followed by a
+  *declaration* problem. Bridge them with a pattern you'll reuse forever —
+  an imperative probe feeding a declarative fix:
+
+  ```yaml
+  - name: Audit /opt for world-writable files
+    ansible.builtin.command: find /opt -xdev -type f -perm -0002
+    register: ww_files
+    changed_when: false        # looking is never changing
+
+  - name: Strip world-writability from findings
+    ansible.builtin.file:
+      path: "{{ item }}"
+      mode: "o-w"              # symbolic modes work; only touches the o bit
+    loop: "{{ ww_files.stdout_lines }}"
+  ```
+
+  On a clean fleet the find returns nothing, the loop iterates zero times,
+  and the play reports `changed=0` — the audit *is* the review, and
+  re-running it is the review date. That's what "compliance as code"
+  means when it's not on a slide.
+
+objectives:
+  - "`~/nimbus/act7/deghost.yml` on ALL boxes: gerald's account absent WITH `remove: true` (home dir and authorized key gone), `/etc/sudoers.d/gerald` absent"
+  - "Team policy: `/etc/sudoers.d/nimbus-ops` (root:root, 0440) granting the `%nimbus-ops` group systemctl only — written with `validate: visudo -cf %s`"
+  - "Audit `/opt` for world-writable files (find + register, `changed_when: false`) and strip `o+w` from every finding with a loop"
+  - "`visudo -c` parses cleanly on every box afterwards (the fleet can still sudo — an access review that breaks sudo is its own incident)"
+  - "Re-run: changed=0 — the play IS the recurring review"
+
+hints:
+  - "Five tasks: user absent+remove, file absent (gerald sudoers), copy with validate (nimbus-ops sudoers), command find + register + changed_when false, file with mode: o-w looping stdout_lines. All hosts: all, become: true. Peek at the horror first: ansible all -m command -a 'ls -l /opt/nimbus/bin' --become"
+  - "If /home/gerald survives, you forgot remove: true (state: absent alone keeps the home dir — and the key inside it). If the loop task errors with 'item is undefined'-flavored complaints on the FIX task, your loop is reading the wrong register field: find's paths arrive in stdout_lines, one per line."
+  - |
+    The audit-and-fix pair, exactly:
+    ```yaml
+    - name: Audit /opt for world-writable files
+      ansible.builtin.command: find /opt -xdev -type f -perm -0002
+      register: ww_files
+      changed_when: false
+
+    - name: Strip world-writability from findings
+      ansible.builtin.file:
+        path: "{{ item }}"
+        mode: "o-w"
+      loop: "{{ ww_files.stdout_lines }}"
+    ```
+    And the sudoers copy task needs: content with `%nimbus-ops ALL=(ALL) NOPASSWD: /usr/bin/systemctl`, dest /etc/sudoers.d/nimbus-ops, mode "0440", validate: visudo -cf %s
+
+checks:
+  - id: gerald-account-gone
+    desc: "the gerald account no longer exists anywhere"
+    type: command
+    hosts: [all]
+    cmd: "getent passwd gerald"
+    expect: {rc: 2}
+    fail: "carol: `getent passwd gerald` still finds him on a box. The user module, state: absent, hosts: all — the exorcism must be fleet-wide or it isn't one."
+  - id: gerald-home-gone
+    desc: "…and his home dir (with the 2019 laptop key) is gone too"
+    type: file_absent
+    hosts: [all]
+    path: /home/gerald
+    fail: "carol: /home/gerald survived — WITH .ssh/authorized_keys in it. That's remove: true missing from your user task. Delete the account's belongings, not just its name."
+  - id: gerald-sudoers-gone
+    desc: "gerald's personal sudoers grant is deleted"
+    type: file_absent
+    hosts: [all]
+    path: /etc/sudoers.d/gerald
+    fail: "carol: /etc/sudoers.d/gerald is still there. Removing the user does NOT remove his sudo grant — sudoers files are their own cleanup."
+  - id: team-policy-present
+    desc: "the team sudo policy file exists with the group grant"
+    type: file_contains
+    hosts: [all]
+    path: /etc/sudoers.d/nimbus-ops
+    patterns: ["%nimbus-ops", "systemctl"]
+    fail: "dana: /etc/sudoers.d/nimbus-ops is missing or doesn't grant %nimbus-ops the systemctl command. Policy names a TEAM — next hire is a group membership, not a sudoers edit."
+  - id: team-policy-locked
+    desc: "…root-owned, mode 0440, like sudoers files must be"
+    type: file_stat
+    hosts: [all]
+    path: /etc/sudoers.d/nimbus-ops
+    mode: "440"
+    owner: root
+    fail: "carol: nimbus-ops isn't root:0440. sudo REFUSES world-writable sudoers files (correctly), and an audit checks modes before content."
+  - id: sudoers-still-parse
+    desc: "visudo -c: the whole sudoers config still parses on every box"
+    type: command
+    hosts: [all]
+    cmd: "visudo -c"
+    expect: {rc: 0}
+    fail: "dana: visudo -c FAILS on a box — a broken sudoers file means nobody can sudo there. This is why the copy task gets validate: visudo -cf %s; no exceptions, ever."
+  - id: no-world-writable
+    desc: "zero world-writable files remain under /opt"
+    type: command
+    hosts: [all]
+    cmd: "find /opt -xdev -type f -perm -0002 | wc -l"
+    expect: {rc: 0, stdout_regex: "^0$"}
+    fail: "carol: I can still find world-writable files under /opt. The find+register+loop pattern from the explainer — audit, then fix the findings, on every box."
+  - id: idempotent
+    desc: "the review play re-runs clean (that's the 'review date')"
+    type: playbook_idempotent
+    playbook: "act7/deghost.yml"
+    fail: "dana: not changed=0 on re-run. If the find task claims 'changed', you forgot changed_when: false — LOOKING at files is not changing them."
+
+solution: |
+  `~/nimbus/act7/deghost.yml`:
+  ```yaml
+  ---
+  - name: Access review (Meridian audit, item 7)
+    hosts: all
+    become: true
+    tasks:
+      - name: Gerald's account is gone, home dir and keys included
+        ansible.builtin.user:
+          name: gerald
+          state: absent
+          remove: true
+
+      - name: Gerald's personal sudo grant is gone
+        ansible.builtin.file:
+          path: /etc/sudoers.d/gerald
+          state: absent
+
+      - name: Team sudo policy (one file, validated, ours)
+        ansible.builtin.copy:
+          content: |
+            # Managed by Ansible — Meridian audit item 7.
+            # Ops team may manage services; nothing else, nobody personal.
+            %nimbus-ops ALL=(ALL) NOPASSWD: /usr/bin/systemctl
+          dest: /etc/sudoers.d/nimbus-ops
+          owner: root
+          group: root
+          mode: "0440"
+          validate: visudo -cf %s
+
+      - name: Audit /opt for world-writable files
+        ansible.builtin.command: find /opt -xdev -type f -perm -0002
+        register: ww_files
+        changed_when: false
+
+      - name: Strip world-writability from findings
+        ansible.builtin.file:
+          path: "{{ item }}"
+          mode: "o-w"
+        loop: "{{ ww_files.stdout_lines }}"
+  ```
+
+  **Commentary.** The one-two of this mission: *deletion has depth* (an
+  account is a name + a home + keys + grants, and `state: absent` only
+  covers the first), and *audits should be plays, not spreadsheets*. Run
+  the play → the review happened. Schedule the play → reviews recur. The
+  register+loop shape is the sleeper hit: any "find the bad thing, fix
+  the bad thing" policy becomes two tasks, and on a compliant fleet it's
+  a no-op with a green changed=0 receipt. Carol's spreadsheet now has a
+  column that fills itself.
+
+debrief: |
+  > **carol:** getent: no gerald. sudoers: one policy file, validated,
+  > 0440. world-writable files under /opt: zero. I have updated item
+  > seven from "we should talk" to "attached: the playbook that enforces
+  > this continuously." the Meridian reviewer replied with, and I quote,
+  > "oh nice."
+  >
+  > **dana:** RIP gerald's access, 2019–today. he had a good run. nobody
+  > tell him.
+  >
+  > **marcus:** wait, what was the fixit script even fixing?
+  >
+  > **dana:** nobody. tell. him. — anyway. next mystery: something is
+  > spiking CPU on the fleet at 4am and it is NOT our backup job. carol
+  > has… theories.
+
+  What you learned: user removal with `remove: true`, sudoers as
+  validated group policy, and register+loop as recurring-audit machinery.
+
+autoplay:
+  files:
+    act7/deghost.yml: |
+      ---
+      - name: Access review (Meridian audit, item 7)
+        hosts: all
+        become: true
+        tasks:
+          - name: Gerald's account is gone, home dir and keys included
+            ansible.builtin.user:
+              name: gerald
+              state: absent
+              remove: true
+
+          - name: Gerald's personal sudo grant is gone
+            ansible.builtin.file:
+              path: /etc/sudoers.d/gerald
+              state: absent
+
+          - name: Team sudo policy (one file, validated, ours)
+            ansible.builtin.copy:
+              content: |
+                # Managed by Ansible — Meridian audit item 7.
+                # Ops team may manage services; nothing else, nobody personal.
+                %nimbus-ops ALL=(ALL) NOPASSWD: /usr/bin/systemctl
+              dest: /etc/sudoers.d/nimbus-ops
+              owner: root
+              group: root
+              mode: "0440"
+              validate: visudo -cf %s
+
+          - name: Audit /opt for world-writable files
+            ansible.builtin.command: find /opt -xdev -type f -perm -0002
+            register: ww_files
+            changed_when: false
+
+          - name: Strip world-writability from findings
+            ansible.builtin.file:
+              path: "{{ item }}"
+              mode: "o-w"
+            loop: "{{ ww_files.stdout_lines }}"
+  commands:
+    - "ansible-playbook act7/deghost.yml"

@@ -3,7 +3,7 @@
 A terminal-native, story-driven game that teaches Ansible from zero to
 production-grade. You play the new ops hire at **Nimbus Labs**, a startup
 whose infrastructure is held together with duct tape and the undocumented
-cron jobs of a departed sysadmin. Six acts, 30 missions, every one validated
+cron jobs of a departed sysadmin. Seven acts, 38 missions, every one validated
 against **real state on real (containerized) servers** — never by grading
 your playbook text.
 
@@ -14,6 +14,7 @@ Act 3  The Fleet Grows           variables, facts, loops, handlers, templates, r
 Act 4  Getting Professional      roles, defaults vs vars, collections, ansible.cfg
 Act 5  Secrets and Scale         vault, dynamic inventory, plugins, delegation, serial
 Act 6  Production Hardening      block/rescue, async, lint, molecule, capstone
+Act 7  Keeping the Lights On     hardening, day-2 ops, custom facts/modules, performance
 ```
 
 ## Requirements
@@ -239,6 +240,6 @@ src/ansible_quest/
   checks.py                  the validators (docker exec + local process checks)
   state.py, ui.py, config.py
   data/hosts.yaml            the host registry (stable ports, groups)
-  data/missions/act*/        30 missions, pure YAML
+  data/missions/act*/        38 missions, pure YAML
 tests/                       unit tests + autoplay E2E harness
 ```

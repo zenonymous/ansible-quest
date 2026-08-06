@@ -1,0 +1,338 @@
+id: act7-06
+act: 7
+n: 6
+title: "Module Operandi"
+concept: "Writing a custom module: library/, AnsibleModule, idempotence and check mode from the inside"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 09:40
+  >
+  > **bob:** remember the vendor deploy tool that prints FATAL and exits
+  > 0? its sibling ships the "release marker" — the little file that
+  > tells monitoring which version a box runs. the vendor's version:
+  > overwrites the file EVERY run (so every deploy looks like a change),
+  > knows nothing about check mode, and once wrote the marker to
+  > /etc/nimbus/release.json**.swp** because of, I quote the changelog,
+  > "vim reasons."
+  >
+  > **dana:** we've been wrapping vendor lies in failed_when and
+  > changed_when since act 6. wrapping is coping. today we graduate:
+  > write our OWN module. `nimbus_release`: give it a version, it makes
+  > `/etc/nimbus/release.json` correct — and it plays by ansible's rules
+  > natively. reports changed only when something changed. honors
+  > --check. no swp files.
+  >
+  > **carol:** and because it's a module, every playbook we own can use
+  > it like it shipped with ansible. tools you trust are tools you wrote.
+  > or tools you READ. mostly tools you wrote.
+
+  You've *used* a hundred modules. Today you learn what one **is**: a
+  small python program with a contract — and you'll implement the
+  contract yourself, including its two hardest clauses.
+
+explainer: |
+  **What a module actually is.** A program Ansible copies to the target
+  and runs; it receives JSON args and must print JSON back. All the
+  ceremony is handled by one import:
+
+  ```python
+  from ansible.module_utils.basic import AnsibleModule
+  ```
+
+  **Where custom modules live:** a `library/` directory. Like `roles/`
+  before it, ansible only looks *adjacent to the playbook* by default —
+  and your playbooks live in `act7/`, not the repo root. Same fix as Act
+  4's roles_path, one line in `ansible.cfg`:
+
+  ```ini
+  [defaults]
+  library = library
+  ```
+
+  **The skeleton, annotated with the contract:**
+
+  ```python
+  #!/usr/bin/python3
+  from ansible.module_utils.basic import AnsibleModule
+  import json, os
+
+  def main():
+      module = AnsibleModule(
+          argument_spec=dict(                      # declared, typed args —
+              path=dict(type="path",               # ansible validates them
+                        default="/etc/nimbus/release.json"),
+              release=dict(type="str", required=True),
+          ),
+          supports_check_mode=True,                # clause 2, see below
+      )
+
+      desired = {"release": module.params["release"],
+                 "managed_by": "nimbus_release"}
+
+      current = None                               # 1. OBSERVE
+      if os.path.exists(module.params["path"]):
+          try:
+              with open(module.params["path"]) as f:
+                  current = json.load(f)
+          except ValueError:
+              current = None                       # corrupt = rewrite
+
+      if current == desired:                       # 2. COMPARE
+          module.exit_json(changed=False)          #    already right: say so
+
+      if module.check_mode:                        # 3. CHECK MODE
+          module.exit_json(changed=True)           #    WOULD change; touch nothing
+
+      os.makedirs(os.path.dirname(module.params["path"]), exist_ok=True)
+      with open(module.params["path"], "w") as f:  # 4. CONVERGE
+          json.dump(desired, f, indent=2)
+          f.write("\n")
+      module.exit_json(changed=True)
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  **The two hard clauses** — and notice they're the two things you've
+  been *testing other people's code for* since act 2:
+
+  - **Idempotence is observe-compare-converge.** The module reads reality
+    first and exits `changed=False` when reality already matches. Modules
+    that skip the compare are why `changed=4` haunts bad playbooks.
+  - **Check mode is a promise, not a flag.** `supports_check_mode=True`
+    plus an early exit *before any write*. Declare it and then write
+    anyway, and `--check` silently mutates production — the worst bug
+    class in automation, because it bites the person being careful.
+
+  In a playbook it's now indistinguishable from a builtin:
+
+  ```yaml
+  - name: Release marker tells the truth
+    nimbus_release:
+      release: "{{ nimbus_release_version }}"
+  ```
+
+  (`module.fail_json(msg=…)` is the error path; `module.exit_json` takes
+  any extra keys you want in the result. That's… genuinely the whole
+  API surface you need today.)
+
+objectives:
+  - "`~/nimbus/library/nimbus_release.py`: the `nimbus_release` module — `path` (default `/etc/nimbus/release.json`) + required `release`; observe-compare-converge; `supports_check_mode=True` with a real early exit"
+  - "`ansible.cfg` gains `library = library` (act7 playbooks can't see the repo-root dir otherwise — the roles_path lesson, verse two)"
+  - "`~/nimbus/act7/release-marker.yml` on ALL boxes runs it with `nimbus_release_version: \"v3.0.0\"` (a play var) — every box gets the marker"
+  - "The contract holds: second run reports changed=0, and `--check` with a DIFFERENT version changes nothing on disk"
+
+hints:
+  - "Build order: the cfg line first, then the module (start from the explainer skeleton — it is not pseudocode), then the two-line playbook. Iterate fast without the playbook: ansible web01 -m nimbus_release -a 'release=v0-test' --become — a traceback here is python's, read it bottom-up."
+  - "'The module nimbus_release was not found': the cfg line is missing (library = library) or the file isn't under library/. Module runs but every run says changed=1: your compare fails — likely comparing a dict to a string; json.load the current file and compare DICTS. --check writes the file anyway: your check_mode exit sits AFTER the write instead of before."
+  - |
+    The exact converge-or-exit core (between argument parsing and the end):
+    ```python
+    if current == desired:
+        module.exit_json(changed=False)
+    if module.check_mode:
+        module.exit_json(changed=True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(desired, f, indent=2)
+        f.write("\n")
+    module.exit_json(changed=True)
+    ```
+    And the playbook is: hosts all, become, vars (nimbus_release_version: "v3.0.0"), one task calling nimbus_release with release: "{{ nimbus_release_version }}".
+
+checks:
+  - id: module-anatomy
+    desc: "library/nimbus_release.py exists and honors the contract in code"
+    type: local_file_contains
+    path: "library/nimbus_release.py"
+    patterns: ["AnsibleModule", "supports_check_mode\\s*=\\s*True", "exit_json", "check_mode"]
+    fail: "dana: library/nimbus_release.py is missing, or I can't find AnsibleModule / supports_check_mode=True / a check_mode branch in it. The skeleton in the briefing is the real thing — start there."
+  - id: library-wired
+    desc: "ansible.cfg points playbooks at the library dir"
+    type: local_file_contains
+    path: "ansible.cfg"
+    patterns: ["(?im)^library\\s*=\\s*library"]
+    fail: "bob: ansible.cfg has no library = library line. Without it, act7/*.yml playbooks can't find your module — same disease as roles_path in act 4, same one-line cure."
+  - id: marker-everywhere
+    desc: "every box carries the v3.0.0 release marker"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/release.json
+    patterns: ["\"release\": \"v3\\.0\\.0\"", "nimbus_release"]
+    fail: "bob: /etc/nimbus/release.json is missing v3.0.0 (or the managed_by stamp) on a box. Run act7/release-marker.yml — and if the module tracebacks, the ad-hoc invocation from the hints is your debugger."
+  - id: check-mode-honest
+    desc: "--check with a new version predicts a change but touches nothing"
+    type: local_command
+    cmd: "ansible-playbook act7/release-marker.yml --check -e nimbus_release_version=v9.9.9-dryrun >/dev/null 2>&1 && ! docker exec quest-web01 grep -q dryrun /etc/nimbus/release.json"
+    expect: {rc: 0}
+    fail: "carol: I ran your playbook with --check and a decoy version, and the decoy LANDED ON DISK. Your check_mode exit comes after the write, or supports_check_mode is declared but never honored. This is the vendor's bug. In our module. Unacceptable."
+  - id: idempotent
+    desc: "second run: changed=0 (observe-compare-converge works)"
+    type: playbook_idempotent
+    playbook: "act7/release-marker.yml"
+    fail: "dana: the marker play isn't idempotent — your module reports changed without comparing first. Read the current file, compare the DICT, exit changed=False on a match. That compare IS the module."
+
+solution: |
+  `~/nimbus/library/nimbus_release.py`:
+  ```python
+  #!/usr/bin/python3
+  """nimbus_release: manage /etc/nimbus/release.json declaratively."""
+  import json
+  import os
+
+  from ansible.module_utils.basic import AnsibleModule
+
+
+  def main():
+      module = AnsibleModule(
+          argument_spec=dict(
+              path=dict(type="path", default="/etc/nimbus/release.json"),
+              release=dict(type="str", required=True),
+          ),
+          supports_check_mode=True,
+      )
+      path = module.params["path"]
+      desired = {"release": module.params["release"],
+                 "managed_by": "nimbus_release"}
+
+      current = None
+      if os.path.exists(path):
+          try:
+              with open(path) as f:
+                  current = json.load(f)
+          except ValueError:
+              current = None
+
+      if current == desired:
+          module.exit_json(changed=False, release=desired["release"])
+      if module.check_mode:
+          module.exit_json(changed=True, release=desired["release"])
+
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      with open(path, "w") as f:
+          json.dump(desired, f, indent=2)
+          f.write("\n")
+      module.exit_json(changed=True, release=desired["release"])
+
+
+  if __name__ == "__main__":
+      main()
+  ```
+
+  `~/nimbus/act7/release-marker.yml`:
+  ```yaml
+  ---
+  - name: Release marker, first-party edition
+    hosts: all
+    become: true
+    vars:
+      nimbus_release_version: "v3.0.0"
+    tasks:
+      - name: Release marker tells the truth
+        nimbus_release:
+          release: "{{ nimbus_release_version }}"
+  ```
+
+  …and `library = library` under `[defaults]` in `ansible.cfg`.
+
+  **Commentary.** The revelation most people have writing their first
+  module: *there is no magic left*. `apt`, `template`, `systemd_service`
+  — every module you've used is this same shape grown up: parse declared
+  args, observe reality, compare, converge, report honestly. Which means
+  every discipline you've practiced from the OUTSIDE (changed=0 on
+  re-run, --check as a real promise, errors that say why) was somebody
+  implementing these exact branches on the inside. Now you're somebody.
+  A warning from carol, though: write modules when a real API needs
+  wrapping or vendor tooling needs replacing — not because Jinja got
+  mildly annoying. The builtin modules survived more production than
+  yours has. Respect the elders; replace the liars.
+
+debrief: |
+  > **bob:** deployed. changed=0 on re-run, --check predicted without
+  > touching, and the marker file has never once been named .swp. the
+  > vendor tool has been moved to /opt/museum.
+  >
+  > **carol:** and monitoring reads the same marker, so "what version is
+  > web02 on" is now a fact, not a slack thread. item 23: closed.
+  >
+  > **dana:** which leaves… the last stretch. priya signed the Meridian
+  > contract this morning, which means real traffic, which means the
+  > fleet is about to grow, which means our plays need to get FAST.
+  > tomorrow: forks, pipelining, strategies, and a keyword called
+  > throttle that exists because someone, somewhere, once restarted every
+  > database at once. sleep fast.
+
+  What you learned: what a module is, library/ + the library cfg line,
+  argument_spec, and idempotence + check mode implemented from the
+  inside.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      roles_path = roles
+      vault_password_file = .vault_pass
+      fact_caching = jsonfile
+      fact_caching_connection = .facts_cache
+      library = library
+    library/nimbus_release.py: |
+      #!/usr/bin/python3
+      """nimbus_release: manage /etc/nimbus/release.json declaratively."""
+      import json
+      import os
+
+      from ansible.module_utils.basic import AnsibleModule
+
+
+      def main():
+          module = AnsibleModule(
+              argument_spec=dict(
+                  path=dict(type="path", default="/etc/nimbus/release.json"),
+                  release=dict(type="str", required=True),
+              ),
+              supports_check_mode=True,
+          )
+          path = module.params["path"]
+          desired = {"release": module.params["release"],
+                     "managed_by": "nimbus_release"}
+
+          current = None
+          if os.path.exists(path):
+              try:
+                  with open(path) as f:
+                      current = json.load(f)
+              except ValueError:
+                  current = None
+
+          if current == desired:
+              module.exit_json(changed=False, release=desired["release"])
+          if module.check_mode:
+              module.exit_json(changed=True, release=desired["release"])
+
+          os.makedirs(os.path.dirname(path), exist_ok=True)
+          with open(path, "w") as f:
+              json.dump(desired, f, indent=2)
+              f.write("\n")
+          module.exit_json(changed=True, release=desired["release"])
+
+
+      if __name__ == "__main__":
+          main()
+    act7/release-marker.yml: |
+      ---
+      - name: Release marker, first-party edition
+        hosts: all
+        become: true
+        vars:
+          nimbus_release_version: "v3.0.0"
+        tasks:
+          - name: Release marker tells the truth
+            nimbus_release:
+              release: "{{ nimbus_release_version }}"
+  commands:
+    - "ansible-playbook act7/release-marker.yml"

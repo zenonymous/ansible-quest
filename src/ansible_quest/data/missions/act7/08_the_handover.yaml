@@ -1,0 +1,408 @@
+id: act7-08
+act: 7
+n: 8
+title: "The Handover"
+concept: "Capstone: import_playbook + tags compose the act into ops.yml — one command runs the night shift, even on a box that didn't exist yesterday"
+hosts: [web01, web02, web03, db01, lb01, monitor01]
+
+briefing: |
+  > **#ops-fires** — friday, 08:30. there's cake. it's 8:30 in the
+  > MORNING and there's cake.
+  >
+  > **dana:** two arrivals today. arrival one: **monitor01** — the
+  > mystery third server from the Series A, racked overnight, factory
+  > fresh. never hardened, never patched, no schedule, no identity.
+  > arrival two: **sam**. ops hire #2. sam, wave.
+  >
+  > **sam:** hi! I read the README. is it really just
+  > `ansible-playbook site.yml`?
+  >
+  > **dana:** for the product, yes. and by end of day, the OPERATION gets
+  > the same treatment. new hire — *senior* hire — this act you built
+  > hardening, access review, schedules, patching, identity. five
+  > playbooks. compose them into **`ops.yml`**: one entry point that runs
+  > the whole night shift, plus fleet backups and a fleet report written
+  > to monitor01. one command. idempotent (backups excepted — tag them).
+  > lint-clean. and here's the graduation clause:
+  >
+  > **dana:** you don't get to edit those five playbooks to "add"
+  > monitor01. they already say `hosts: all`. if you built this act
+  > right, the new box just gets… *absorbed*. sam runs one command, and
+  > a server that didn't exist yesterday comes up hardened, patched,
+  > scheduled, self-aware, backed up, and reporting. THAT's the handover.
+
+  Everything you own, one file, zero edits. The fleet grew; nothing
+  else has to.
+
+explainer: |
+  **`import_playbook`: composition at the top.** Roles compose tasks
+  into capabilities; plays compose roles onto hosts; and playbooks
+  compose into *operations*:
+
+  ```yaml
+  ---
+  - name: Security posture
+    ansible.builtin.import_playbook: act7/ssh-hardening.yml
+
+  - name: Access review
+    ansible.builtin.import_playbook: act7/deghost.yml
+  # …then your own plays, right in the same file
+  ```
+
+  It's a *static* import (like `import_tasks` vs `include_tasks` — the
+  same static/dynamic split you can now guess the tradeoffs of): the
+  imported plays are stitched in at parse time, run in order, share the
+  run's facts. Which enables the trick this mission turns on:
+  **facts gathered by an early play are visible to later plays via
+  `hostvars`**. Your identity playbook re-gathers `ansible_local` on
+  every host — so a later play on *monitor01 alone* can render a report
+  about *everyone*:
+
+  ```jinja
+  {% for h in groups['all'] | sort %}
+  {{ h }} tier={{ hostvars[h].ansible_local.nimbus.tier }} groups={{ hostvars[h].group_names | sort | join(',') }}
+  {% endfor %}
+  ```
+
+  **Tags: the escape hatch for the exceptions.** ops.yml must be
+  idempotent so it can run nightly and report drift as `changed` — but
+  backups *do work* every time by design. Tag the backup play:
+
+  ```yaml
+  - name: Fleet backup sweep
+    hosts: all
+    become: true
+    tags: [backup]
+  ```
+
+  Now `ansible-playbook ops.yml` is the night shift, and
+  `ansible-playbook ops.yml --skip-tags backup` is the drift audit that
+  must report `changed=0`. Same file, two contracts, explicitly named.
+  (You tagged tasks in act 2; play-level tags cascade to everything in
+  the play, imported or not.)
+
+  **Why "hosts: all" was the plan all along.** None of your act 7
+  playbooks name a single host — they say `all`, and `all` is computed
+  *at runtime* by the dynamic inventory watching the Docker daemon.
+  monitor01 exists → monitor01 is in `all` → every play absorbs it.
+  The capstone isn't new machinery; it's the moment you notice the
+  machinery you built has no hardcoded edges. (Almost none: your lb
+  and web groups still mean what the labels say — check the report.)
+
+  One practical note for the report play: it runs on monitor01, but the
+  template file lives in your repo — `src:` paths resolve relative to
+  the *playbook*, so ops.yml at the repo root reads
+  `act7/templates/fleet-report.txt.j2` happily.
+
+objectives:
+  - "`~/nimbus/ops.yml`: imports (in order) your ssh-hardening, deghost, cronjobs, patchday and identity playbooks — UNMODIFIED — then adds a tagged backup play and the fleet-report play"
+  - "Backup play (`tags: [backup]`, hosts all): installs `/opt/nimbus/bin/nightly-backup` from `act7/files/nightly-backup.sh` (mode 0755), fires it with `async`+`poll: 0`, collects with `async_status` — every box lands `/var/backups/nimbus/latest.done` naming itself"
+  - "Report play (hosts monitor01): renders `/etc/nimbus/fleet-report.txt` from a template looping `groups['all']` — every box's name, tier (from its own `ansible_local` card) and groups"
+  - "One command proves the handover: after `ansible-playbook ops.yml`, factory-fresh monitor01 is hardened (sshd -T!), on the patch clock, on the cron schedule, backed up, and hosting the report"
+  - "`ansible-playbook ops.yml --skip-tags backup` re-runs at changed=0, and `ansible-lint ops.yml` is silent"
+  - "README.md tells sam about the night shift (mention ops.yml) — the onboarding doc from act 4 finally meets its reader"
+
+hints:
+  - "Skeleton: five import_playbook entries, then the backup play (copy + the async scatter-gather you wrote in act 6-02 — steal it from yourself, that's what repos are for), then the report play (file dir task + template task). The backup script: mkdir -p /var/backups/nimbus, sleep 2, then echo \"backup-$(hostname)-$(date +%Y%m%d)\" > /var/backups/nimbus/latest.done."
+  - "If the report play dies with 'ansible_local is undefined' for some host, the identity import must come BEFORE the report play (facts flow forward, never backward). If idempotence fails on the backup tasks, they're missing the tag — tags: [backup] on the PLAY, and the async fire task keeps changed_when: false. If lint gripes, it names the file and rule; your five playbooks were written clean, so it's usually the new plays."
+  - |
+    The report template (act7/templates/fleet-report.txt.j2), exactly:
+    ```jinja
+    # NIMBUS FLEET REPORT — generated by ops.yml (the night shift)
+    # inventory: live from the Docker daemon; identities: from each box's own card
+    {% for h in groups['all'] | sort %}
+    {{ h }} tier={{ hostvars[h].ansible_local.nimbus.tier }} groups={{ hostvars[h].group_names | sort | join(',') }}
+    {% endfor %}
+    ```
+    And the collect task is async_status with jid: "{{ backup_job.ansible_job_id }}", register: job, until: job.finished, retries: 60, delay: 2.
+
+checks:
+  - id: ops-composes
+    desc: "ops.yml exists and composes the act via import_playbook"
+    type: local_command
+    cmd: "test -f ops.yml && [ \"$(grep -c import_playbook ops.yml)\" -ge 5 ] && grep -q 'ssh-hardening' ops.yml && grep -q 'identity' ops.yml"
+    expect: {rc: 0}
+    fail: "dana: ops.yml should IMPORT your five act7 playbooks (I count the import_playbook lines). Copy-pasting their tasks in means every fix now happens twice — composition, not duplication."
+  - id: newborn-hardened
+    desc: "factory-fresh monitor01 came up hardened (sshd -T says no)"
+    type: command
+    hosts: [all]
+    cmd: "sshd -T"
+    expect: {rc: 0, stdout_regex: "^permitrootlogin no$"}
+    fail: "carol: a box — and I'll bet it's the new one — doesn't report permitrootlogin no. If your hardening play says hosts: all, monitor01 is covered the moment ops.yml runs; if it names hosts, THAT's the handover bug."
+  - id: newborn-on-patch-clock
+    desc: "monitor01 is on the patch clock (timers enabled)"
+    type: service_enabled
+    host: monitor01
+    service: apt-daily.timer
+    fail: "dana: monitor01's apt-daily.timer isn't enabled — the patchday import didn't reach it. hosts: all reaches everything the inventory can see, and the inventory sees everything that runs."
+  - id: newborn-scheduled
+    desc: "monitor01 carries the managed cron schedule"
+    type: file_contains
+    host: monitor01
+    path: /etc/cron.d/nimbus-ops
+    patterns: ["#Ansible: nimbus nightly backup"]
+    fail: "bob: no /etc/cron.d/nimbus-ops on monitor01 — the cronjobs import missed it. New boxes get the schedule the same way old ones did: by being in `all`."
+  - id: backups-fleet-wide
+    desc: "every box (all six) completed a backup naming itself"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /var/backups/nimbus/latest.done
+    pairs:
+      - {shell: "hostname", template: "backup-{out}-"}
+    fail: "bob: a box has no completed backup naming itself. The scatter-gather from act 6: fire with async+poll:0, COLLECT with async_status — green without collecting is fiction, and fiction doesn't restore."
+  - id: report-covers-fleet
+    desc: "monitor01's report lists all six boxes with tier + groups"
+    type: file_contains
+    host: monitor01
+    path: /etc/nimbus/fleet-report.txt
+    patterns:
+      - "^web01 tier=app .*web"
+      - "^web02 tier=app "
+      - "^web03 tier=app "
+      - "^db01 tier=app .*db"
+      - "^lb01 tier=edge .*loadbalancers"
+      - "^monitor01 tier=app .*monitoring"
+    fail: "carol: /etc/nimbus/fleet-report.txt on monitor01 is missing boxes or their tier/groups. The loop is over groups['all'], the tier comes from hostvars[h].ansible_local (which the identity import populated — order matters)."
+  - id: drift-audit-clean
+    desc: "ops.yml --skip-tags backup re-runs at changed=0"
+    type: playbook_idempotent
+    playbook: "ops.yml"
+    extra_args: ["--skip-tags", "backup"]
+    timeout: 900
+    fail: "dana: the drift audit isn't clean — with backups skipped, a nightly ops.yml must report changed=0 on a converged fleet, so every changed line in that recap is either drift or a bug. Read which task fidgets; you've debugged its whole species."
+  - id: lint-silent
+    desc: "ansible-lint ops.yml has nothing to say"
+    type: local_command
+    cmd: "ansible-lint ops.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings on the operation we're handing to a new hire. It lints the imports too — the file and rule are named in the output; ship it clean."
+  - id: sam-can-read-it
+    desc: "README.md onboards sam onto the night shift"
+    type: local_file_contains
+    path: "README.md"
+    patterns: ["ops.yml"]
+    fail: "dana: README.md doesn't mention ops.yml. Sam READ that file this morning — it's the one piece of documentation with a proven audience. One line about the night shift."
+
+solution: |
+  `~/nimbus/act7/files/nightly-backup.sh`:
+  ```bash
+  #!/bin/bash
+  # nimbus backup job (simulated; the real one takes 40 min)
+  mkdir -p /var/backups/nimbus
+  sleep 2
+  echo "backup-$(hostname)-$(date +%Y%m%d)" > /var/backups/nimbus/latest.done
+  echo "BACKUP COMPLETE on $(hostname)"
+  ```
+
+  `~/nimbus/ops.yml`:
+  ```yaml
+  ---
+  - name: Security posture
+    ansible.builtin.import_playbook: act7/ssh-hardening.yml
+
+  - name: Access review
+    ansible.builtin.import_playbook: act7/deghost.yml
+
+  - name: Scheduled work
+    ansible.builtin.import_playbook: act7/cronjobs.yml
+
+  - name: Patch policy
+    ansible.builtin.import_playbook: act7/patchday.yml
+
+  - name: Fleet identity
+    ansible.builtin.import_playbook: act7/identity.yml
+
+  - name: Fleet backup sweep
+    hosts: all
+    become: true
+    tags: [backup]
+    tasks:
+      - name: Backup tool home
+        ansible.builtin.file:
+          path: /opt/nimbus/bin
+          state: directory
+          mode: "0755"
+
+      - name: Backup tool installed
+        ansible.builtin.copy:
+          src: act7/files/nightly-backup.sh
+          dest: /opt/nimbus/bin/nightly-backup
+          mode: "0755"
+
+      - name: Fire backups everywhere, immediately
+        ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+        async: 300
+        poll: 0
+        register: backup_job
+        changed_when: false
+
+      - name: Collect results (failures surface here)
+        ansible.builtin.async_status:
+          jid: "{{ backup_job.ansible_job_id }}"
+        register: job
+        until: job.finished
+        retries: 60
+        delay: 2
+
+  - name: Fleet report on the monitor
+    hosts: monitor01
+    become: true
+    tasks:
+      - name: Report home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Render the fleet report
+        ansible.builtin.template:
+          src: act7/templates/fleet-report.txt.j2
+          dest: /etc/nimbus/fleet-report.txt
+          mode: "0644"
+  ```
+
+  …plus the report template from the hints, and a README line:
+  `ansible-playbook ops.yml  # the night shift: harden, patch, schedule, back up, report`.
+
+  ```bash
+  ansible-playbook ops.yml                      # the handover, live
+  ansible-playbook ops.yml --skip-tags backup   # the drift audit: changed=0
+  ansible-lint ops.yml                          # silence
+  ```
+
+  **Commentary — the second graduation speech.** Watch what happened to
+  monitor01: a box with NO history ran one command's worth of your act 7
+  and came out hardened, patched, scheduled, self-aware, backed up and
+  reporting — and you edited *nothing* to make that true. That's the
+  property this whole act was secretly building: **operations with no
+  hardcoded edges**. The inventory discovers, `all` absorbs, plays
+  compose, tags separate the contracts, lint enforces the standard, and
+  the report on monitor01 is the fleet describing itself. Gerald's
+  handover was a sticky note. Yours is a file that RUNS. Sam's first
+  command works because your last thirty-seven missions do.
+
+debrief: |
+  > **sam:** …I ran it. one command. the new box just — joined? it
+  > hardened itself and then wrote me a REPORT about everybody? is it
+  > always like this here?
+  >
+  > **dana:** no. it took thirty-eight missions to make it look like
+  > this. read the git log when you want the real story.
+  >
+  > **carol:** Meridian questionnaire: forty of forty, answered with
+  > evidence. signed, sealed, and the reviewer asked if WE do consulting.
+  > I said we're a status page company. I said it with a straight face.
+  >
+  > **priya:** (cutting the cake, which says NO HARDCODED EDGES on it in
+  > frosting) speech! speech!
+  >
+  > **marcus:** jeff says congrats. so does the box that didn't exist
+  > yesterday. I checked. tier=app. it knows who it is faster than I
+  > knew who I was.
+
+  What you learned: import_playbook composition, play-level tags as
+  contract boundaries, cross-play facts via hostvars, and the payoff of
+  edge-free operations. **Act 7 complete — the lights stay on by
+  themselves now.**
+
+autoplay:
+  files:
+    README.md: |
+      # Nimbus Labs infrastructure
+
+      ## Quick start
+          ansible-galaxy collection install -r requirements.yml
+          ansible all -m ping
+          ansible-playbook site.yml    # converge the product
+          ansible-playbook ops.yml     # the night shift: harden, patch, schedule, back up, report
+
+      ## Layout
+          ansible.cfg      — project config (default inventory, house rules)
+          inventory/       — dynamic (docker) + constructed sources
+          group_vars/, host_vars/ — data
+          roles/           — nimbus_web, nimbus_base, nimbus_app, nimbus_lb, nimbus_motd
+          site.yml         — product entry point
+          ops.yml          — operations entry point (nightly; --skip-tags backup = drift audit)
+          library/         — first-party modules (nimbus_release)
+          requirements.yml — collection dependencies
+    act7/files/nightly-backup.sh: |
+      #!/bin/bash
+      # nimbus backup job (simulated; the real one takes 40 min)
+      mkdir -p /var/backups/nimbus
+      sleep 2
+      echo "backup-$(hostname)-$(date +%Y%m%d)" > /var/backups/nimbus/latest.done
+      echo "BACKUP COMPLETE on $(hostname)"
+    act7/templates/fleet-report.txt.j2: |
+      # NIMBUS FLEET REPORT — generated by ops.yml (the night shift)
+      # inventory: live from the Docker daemon; identities: from each box's own card
+      {% for h in groups['all'] | sort %}
+      {{ h }} tier={{ hostvars[h].ansible_local.nimbus.tier }} groups={{ hostvars[h].group_names | sort | join(',') }}
+      {% endfor %}
+    ops.yml: |
+      ---
+      - name: Security posture
+        ansible.builtin.import_playbook: act7/ssh-hardening.yml
+
+      - name: Access review
+        ansible.builtin.import_playbook: act7/deghost.yml
+
+      - name: Scheduled work
+        ansible.builtin.import_playbook: act7/cronjobs.yml
+
+      - name: Patch policy
+        ansible.builtin.import_playbook: act7/patchday.yml
+
+      - name: Fleet identity
+        ansible.builtin.import_playbook: act7/identity.yml
+
+      - name: Fleet backup sweep
+        hosts: all
+        become: true
+        tags: [backup]
+        tasks:
+          - name: Backup tool home
+            ansible.builtin.file:
+              path: /opt/nimbus/bin
+              state: directory
+              mode: "0755"
+
+          - name: Backup tool installed
+            ansible.builtin.copy:
+              src: act7/files/nightly-backup.sh
+              dest: /opt/nimbus/bin/nightly-backup
+              mode: "0755"
+
+          - name: Fire backups everywhere, immediately
+            ansible.builtin.command: /opt/nimbus/bin/nightly-backup
+            async: 300
+            poll: 0
+            register: backup_job
+            changed_when: false
+
+          - name: Collect results (failures surface here)
+            ansible.builtin.async_status:
+              jid: "{{ backup_job.ansible_job_id }}"
+            register: job
+            until: job.finished
+            retries: 60
+            delay: 2
+
+      - name: Fleet report on the monitor
+        hosts: monitor01
+        become: true
+        tasks:
+          - name: Report home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Render the fleet report
+            ansible.builtin.template:
+              src: act7/templates/fleet-report.txt.j2
+              dest: /etc/nimbus/fleet-report.txt
+              mode: "0644"
+  commands:
+    - "ansible-playbook ops.yml"

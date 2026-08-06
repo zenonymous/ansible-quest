@@ -1,0 +1,306 @@
+id: act7-01
+act: 7
+n: 1
+title: "Knock Knock"
+concept: "SSH hardening: sshd_config.d drop-ins, first-match-wins, validate:, auditing with sshd -T"
+hosts: [web01, web02, web03, db01, lb01]
+
+setup:
+  - host: web01
+    cmd: &gerald_sshd |
+      mkdir -p /etc/ssh/sshd_config.d
+      cat > /etc/ssh/sshd_config.d/99-gerald.conf <<'EOF'
+      # convenience settings so i can get in when stuff breaks -- g. (2019)
+      PermitRootLogin yes
+      MaxAuthTries 10
+      X11Forwarding yes
+      EOF
+  - host: web02
+    cmd: *gerald_sshd
+  - host: web03
+    cmd: *gerald_sshd
+  - host: db01
+    cmd: *gerald_sshd
+  - host: lb01
+    cmd: *gerald_sshd
+
+briefing: |
+  > **#ops-fires** — monday, 08:31
+  >
+  > **priya:** BIG NEWS everyone. Meridian Bank wants status pages for their
+  > whole retail division. it's the deal that pays for the office with
+  > actual walls.
+  >
+  > **carol:** and attached to the deal: their security questionnaire.
+  > forty pages. I have read all forty pages. I have *annotated* all forty
+  > pages. item ONE: "describe your SSH access policy."
+  >
+  > **carol:** so I audited our actual policy. on every single box there is
+  > a file called `/etc/ssh/sshd_config.d/99-gerald.conf` and it turns
+  > **root login ON**, cranks auth attempts to 10, and enables X11
+  > forwarding, presumably so Gerald could run xeyes on the production
+  > database. our SSH policy is "Gerald was in a hurry in 2019."
+  >
+  > **dana:** new hire: make the fleet's *effective* sshd config say what
+  > the questionnaire needs it to say — root login no, max 3 auth tries,
+  > no X11. and make it survive contact with the next Gerald: validated
+  > before it lands, in a drop-in we own, with Gerald's file gone.
+
+  Item one of the audit: **SSH hardening** — done the way you now do
+  everything: declared, validated, and idempotent.
+
+explainer: |
+  **sshd's config is layered, and the layers have rules.** Debian's
+  `/etc/ssh/sshd_config` starts with:
+
+  ```
+  Include /etc/ssh/sshd_config.d/*.conf
+  ```
+
+  Two facts decide everything you'll do today:
+
+  1. **Drop-ins load first** (the Include is at the *top* of the main file),
+     and for any given option **sshd keeps the FIRST value it reads**.
+     First match wins — the opposite of nginx-style "last wins". So a
+     drop-in named `00-nimbus.conf` beats `99-gerald.conf`, and both beat
+     the main file. You could shadow Gerald's file and technically win…
+     but leaving a backdoor config lying around "shadowed" is how audits
+     die. Remove it AND own the setting.
+
+  2. **What sshd actually enforces is invisible in any one file.** The
+     audit tool is:
+
+     ```bash
+     sshd -T | grep -Ei 'permitrootlogin|maxauthtries|x11forwarding'
+     ```
+
+     `-T` prints the *effective* config after all files, includes and
+     defaults are resolved. When a security question asks "is root login
+     disabled", `sshd -T` is the answer; grepping config files is a guess.
+     (This is the same lesson as `ansible-config dump` in Act 4 —
+     provenance beats vibes.)
+
+  **Changing sshd without locking yourself out.** The nightmare: push a
+  typo'd config, restart sshd, and the whole fleet goes dark. The
+  `template`/`copy` modules have a seatbelt for exactly this:
+
+  ```yaml
+  - name: SSH hardening policy
+    ansible.builtin.template:
+      src: templates/sshd-hardening.conf.j2
+      dest: /etc/ssh/sshd_config.d/00-nimbus-hardening.conf
+      owner: root
+      group: root
+      mode: "0644"
+      validate: sshd -t -f %s        # ← test THIS file before install
+    notify: Restart sshd
+  ```
+
+  `validate:` runs the command against a temp copy (`%s`); a non-zero exit
+  aborts the task and the old config stays in place. You met `validate`
+  inside nginx handlers in Act 3 — this is its native habitat: any config
+  whose daemon ships a checker (`sshd -t`, `visudo -cf`, `nginx -t`,
+  `named-checkconf`) should never be written without it.
+
+  One subtlety: `sshd -t -f snippet.conf` validates the snippet *as a
+  complete config* — that's fine (unset options fall back to defaults),
+  but it means your drop-in must be self-contained and syntactically
+  whole. And restarting `ssh` only affects NEW connections — Ansible's
+  next task simply reconnects. Existing sessions (including a hypothetical
+  panicked Gerald) stay up.
+
+objectives:
+  - "`~/nimbus/act7/ssh-hardening.yml` on ALL boxes: remove `/etc/ssh/sshd_config.d/99-gerald.conf`, install your own drop-in `00-nimbus-hardening.conf` (template, root-owned, 0644, **validated with `sshd -t -f %s`**), restart via handler"
+  - "The drop-in sets: `PermitRootLogin no`, `MaxAuthTries 3`, `X11Forwarding no`"
+  - "Prove it the auditor's way: `sshd -T` on every box reports `permitrootlogin no`, `maxauthtries 3`, `x11forwarding no`"
+  - "sshd is still up everywhere afterwards (a hardening play that locks everyone out is a different kind of audit finding)"
+  - "Re-run: changed=0"
+
+hints:
+  - "Two tasks and a handler: a file task (state: absent) for Gerald's drop-in, a template task with validate: for yours, both notifying a Restart sshd handler (ansible.builtin.service, name: ssh, state: restarted). Audit any box before you start: docker exec or ad-hoc `ansible web01 -m command -a 'sshd -T' --become | grep -i rootlogin` — see the 'yes' you're about to kill."
+  - "If your template task fails with a validate error, sshd -t is telling you the SNIPPET is broken — typo'd option names fail validation, which is the seatbelt working; read the message. If sshd -T still says `permitrootlogin yes`, Gerald's file is still there (first match wins and 99- loads after your 00-, but the check requires it GONE, not shadowed)."
+  - |
+    The whole play, minus the template file you can write from the objectives:
+    ```yaml
+    ---
+    - name: SSH hardening (Meridian audit, item 1)
+      hosts: all
+      become: true
+      tasks:
+        - name: Gerald's convenience backdoor is gone
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/99-gerald.conf
+            state: absent
+          notify: Restart sshd
+
+        - name: Nimbus SSH policy drop-in
+          ansible.builtin.template:
+            src: templates/sshd-hardening.conf.j2
+            dest: /etc/ssh/sshd_config.d/00-nimbus-hardening.conf
+            owner: root
+            group: root
+            mode: "0644"
+            validate: sshd -t -f %s
+          notify: Restart sshd
+
+      handlers:
+        - name: Restart sshd
+          ansible.builtin.service:
+            name: ssh
+            state: restarted
+    ```
+
+checks:
+  - id: gerald-sshd-gone
+    desc: "Gerald's 99-gerald.conf is removed from every box"
+    type: file_absent
+    hosts: [all]
+    path: /etc/ssh/sshd_config.d/99-gerald.conf
+    fail: "carol: 99-gerald.conf still exists somewhere. Shadowing it with a lower-numbered file is not removal — the auditor greps the directory, and so do I."
+  - id: no-root-login
+    desc: "effective config: permitrootlogin no (sshd -T, every box)"
+    type: command
+    hosts: [all]
+    cmd: "sshd -T"
+    expect: {rc: 0, stdout_regex: "^permitrootlogin no$"}
+    fail: "carol: `sshd -T` does not say `permitrootlogin no` on every box. Either Gerald's yes still wins (his file loads before yours? gone means gone) or your drop-in doesn't set it. Audit with sshd -T, not with grep-on-files."
+  - id: max-auth-tries
+    desc: "effective config: maxauthtries 3"
+    type: command
+    hosts: [all]
+    cmd: "sshd -T"
+    expect: {rc: 0, stdout_regex: "^maxauthtries 3$"}
+    fail: "carol: maxauthtries isn't 3 in the effective config. Gerald's 10 (or the default 6) is still winning — remember sshd keeps the FIRST value it reads."
+  - id: x11-off
+    desc: "effective config: x11forwarding no"
+    type: command
+    hosts: [all]
+    cmd: "sshd -T"
+    expect: {rc: 0, stdout_regex: "^x11forwarding no$"}
+    fail: "carol: x11forwarding is still on. Debian's main sshd_config enables it, so 'delete Gerald's file' isn't enough — your drop-in must explicitly say no (and it loads first, so it wins)."
+  - id: policy-in-dropin
+    desc: "the policy lives in a nimbus-owned drop-in (vendor file untouched)"
+    type: command
+    hosts: [all]
+    cmd: "grep -RlE '^\\s*PermitRootLogin no' /etc/ssh/sshd_config.d/"
+    expect: {rc: 0}
+    fail: "dana: I don't see a drop-in of OURS setting the policy. Editing the vendor's sshd_config works until the next openssh upgrade merges over it — policy goes in sshd_config.d, in a file we own."
+  - id: sshd-alive
+    desc: "and sshd survived its own hardening, everywhere"
+    type: service_active
+    hosts: [all]
+    service: ssh
+    fail: "dana: sshd is DOWN on a box after the hardening play. This is exactly what validate: exists to prevent — check `systemctl status ssh` output and whatever your drop-in fed it."
+  - id: idempotent
+    desc: "the hardening play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act7/ssh-hardening.yml"
+    fail: "dana: not changed=0 on the second run. If the restart handler fires every time, some task upstream keeps 'changing' — usually a template that renders differently each run."
+
+solution: |
+  `~/nimbus/act7/templates/sshd-hardening.conf.j2`:
+  ```jinja
+  # {{ ansible_managed }}
+  # Meridian audit item 1: SSH access policy. First match wins in sshd,
+  # and this file sorts before everything else in sshd_config.d.
+  PermitRootLogin no
+  MaxAuthTries 3
+  X11Forwarding no
+  ```
+
+  `~/nimbus/act7/ssh-hardening.yml`:
+  ```yaml
+  ---
+  - name: SSH hardening (Meridian audit, item 1)
+    hosts: all
+    become: true
+    tasks:
+      - name: Gerald's convenience backdoor is gone
+        ansible.builtin.file:
+          path: /etc/ssh/sshd_config.d/99-gerald.conf
+          state: absent
+        notify: Restart sshd
+
+      - name: Nimbus SSH policy drop-in
+        ansible.builtin.template:
+          src: templates/sshd-hardening.conf.j2
+          dest: /etc/ssh/sshd_config.d/00-nimbus-hardening.conf
+          owner: root
+          group: root
+          mode: "0644"
+          validate: sshd -t -f %s
+        notify: Restart sshd
+
+    handlers:
+      - name: Restart sshd
+        ansible.builtin.service:
+          name: ssh
+          state: restarted
+  ```
+
+  **Commentary.** Three ideas worth keeping forever. First: *the effective
+  config is the only config* — `sshd -T` answers the auditor's question;
+  file greps answer a different, easier, wrong question. Second: *first
+  match wins* is why your drop-in is `00-` and why removing Gerald's file
+  still matters — a shadowed backdoor is a backdoor with extra steps.
+  Third: `validate:` turns "push and pray" into "prove and push" — the
+  broken config never lands, so the restart handler can never be handed a
+  grenade. Any daemon with a config checker gets this treatment from now
+  on. You'll meet the pattern again tomorrow with a much scarier file.
+
+debrief: |
+  > **carol:** `sshd -T` on all five: permitrootlogin no, maxauthtries 3,
+  > x11forwarding no. questionnaire item one: answered with EVIDENCE, not
+  > adjectives. I've attached the command output to the response. auditors
+  > love command output the way priya loves term sheets.
+  >
+  > **marcus:** wait, so gerald could just… root into prod? this whole
+  > time?
+  >
+  > **carol:** item one of forty, marcus. do not read my annotations if
+  > you want to sleep. item seven is about ACCOUNTS. speaking of which —
+  > new hire, tomorrow we talk about *who else* can log in. bring the
+  > user list. bring a priest.
+
+  What you learned: sshd_config.d layering and first-match-wins, auditing
+  effective config with `sshd -T`, and `validate:` as the seatbelt for any
+  config with a checker.
+
+autoplay:
+  files:
+    act7/templates/sshd-hardening.conf.j2: |
+      # {{ ansible_managed }}
+      # Meridian audit item 1: SSH access policy. First match wins in sshd,
+      # and this file sorts before everything else in sshd_config.d.
+      PermitRootLogin no
+      MaxAuthTries 3
+      X11Forwarding no
+    act7/ssh-hardening.yml: |
+      ---
+      - name: SSH hardening (Meridian audit, item 1)
+        hosts: all
+        become: true
+        tasks:
+          - name: Gerald's convenience backdoor is gone
+            ansible.builtin.file:
+              path: /etc/ssh/sshd_config.d/99-gerald.conf
+              state: absent
+            notify: Restart sshd
+
+          - name: Nimbus SSH policy drop-in
+            ansible.builtin.template:
+              src: templates/sshd-hardening.conf.j2
+              dest: /etc/ssh/sshd_config.d/00-nimbus-hardening.conf
+              owner: root
+              group: root
+              mode: "0644"
+              validate: sshd -t -f %s
+            notify: Restart sshd
+
+        handlers:
+          - name: Restart sshd
+            ansible.builtin.service:
+              name: ssh
+              state: restarted
+  commands:
+    - "ansible-playbook act7/ssh-hardening.yml"

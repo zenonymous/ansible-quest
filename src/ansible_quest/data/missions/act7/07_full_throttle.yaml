@@ -1,0 +1,305 @@
+id: act7-07
+act: 7
+n: 7
+title: "Full Throttle"
+concept: "Making Ansible fast — forks, pipelining, strategy: free, throttle, and measuring with profile_tasks"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 08:47
+  >
+  > **priya:** Meridian traffic starts MONDAY. also I may have signed two
+  > more customers on the same contract template. also-also I told them
+  > our maintenance window is "minutes, not hours." legal says I can't
+  > untell them.
+  >
+  > **dana:** so our plays need to get fast, and I want it done with
+  > engineering, not vibes. three dials and a leash, new hire:
+  > **forks** — how many boxes we talk to at once (default: FIVE. we
+  > have five boxes NOW; we won't next month). **pipelining** — halves
+  > SSH round-trips per task; ancient setting, pure win on our fleet.
+  > **strategy: free** — for maintenance where boxes don't need to march
+  > in lockstep, let each one sprint. and the leash: **throttle** — for
+  > the one task in the sprint that must NEVER run on two boxes at once.
+  >
+  > **carol:** context for the leash: the maintenance sweep re-registers
+  > each box with the coordination service on lb01, and that vendor
+  > daemon — yes, another vendor — corrupts its state file if two boxes
+  > register simultaneously. ask me how I know. don't. and since priya
+  > sold a NUMBER: measure. there's a callback that times every task.
+  > numbers or it didn't get faster.
+
+  Speed is a config problem, correctness under speed is a design
+  problem, and both get **measured** — `profile_tasks` keeps everyone
+  honest.
+
+explainer: |
+  **The three dials**, in the order you should reach for them:
+
+  1. **`forks`** (ansible.cfg) — how many hosts get a task
+     simultaneously. The default 5 quietly serializes any bigger fleet:
+     20 boxes = 4 batches of everything. Nothing but memory stops you
+     raising it:
+
+     ```ini
+     [defaults]
+     forks = 15
+     ```
+
+  2. **`pipelining`** (the `[ssh_connection]` section!) — by default each
+     task costs multiple SSH operations (create temp dir, copy module,
+     run it). Pipelining feeds the module down one SSH pipe instead:
+
+     ```ini
+     [ssh_connection]
+     pipelining = True
+     ```
+
+     Near-free speedup. The one caveat is historical: it conflicts with
+     sudo's `requiretty` option, which Debian hasn't set for years.
+
+  3. **`strategy: free`** (per play) — the default `linear` strategy is
+     a lockstep march: task 1 everywhere, then task 2 everywhere. Your
+     rolling release NEEDED that lockstep. Maintenance doesn't: with
+     `strategy: free`, each host charges through the whole task list at
+     its own pace, so one slow box stops delaying four fast ones.
+
+  **The leash: `throttle`.** Parallelism has exceptions — the task that
+  hammers a shared service, the registration that corrupts under
+  concurrency. `throttle: N` caps how many hosts may be *inside that
+  task* at once, whatever forks and strategy say:
+
+  ```yaml
+  - name: Register with the coordinator (vendor daemon, fragile)
+    ansible.builtin.shell: |
+      echo "LOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+      sleep 1
+      echo "UNLOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+    delegate_to: lb01
+    throttle: 1        # one box in this section at a time, fleet-wide
+  ```
+
+  (Today's "coordination service" is an append-only log whose LOCK/UNLOCK
+  pairs make overlap *visible* — carol audits it exactly like the act 5
+  witness log. Compare the leashes you now own: `serial` batches a whole
+  PLAY; `throttle` serializes one TASK; `run_once` collapses a task to
+  one host. Three different scopes, three different tools.)
+
+  **Measure, then brag.** The `profile_tasks` callback timestamps every
+  task and prints a sorted duration table after the run:
+
+  ```ini
+  [defaults]
+  callbacks_enabled = ansible.posix.profile_tasks
+  ```
+
+  Every future run now ends with a table naming your slowest tasks —
+  which is where the next optimization conversation starts, and how
+  priya's "minutes not hours" gets a number attached.
+
+objectives:
+  - "`ansible.cfg`: `forks = 15`, `pipelining = True` (under `[ssh_connection]`), and the `ansible.posix.profile_tasks` callback enabled"
+  - "`~/nimbus/act7/maintenance.yml`: a `strategy: free` play on ALL boxes — a per-host maintenance step, plus the lb01-delegated registration task under `throttle: 1` writing LOCK/UNLOCK lines to `/var/log/nimbus/coordination.log` (a lb01-only play may prepare the log dir first)"
+  - "Run it: every box registers, and carol's audit of the log shows the LOCK/UNLOCK pairs NEVER interleave — free strategy everywhere, single-file through the fragile bit"
+  - "Task timings appear at the end of the run (profile_tasks) — that's the number priya quotes"
+
+hints:
+  - "Two files: three cfg lines (mind the sections — pipelining is [ssh_connection], the other two [defaults]), and a playbook of two plays: a small lb01 play ensuring /var/log/nimbus exists, then the hosts: all / strategy: free / gather_facts: false play with the maintenance command and the throttled registration from the explainer."
+  - "If carol's audit reports INTERLEAVED, throttle: didn't land — it's a TASK keyword (sibling of name:, delegate_to:), not a play keyword; putting it on the play is a syntax error ansible will happily report. If the profile table doesn't print, the callback line is misspelled or the collection name is missing (it's ansible.posix.profile_tasks, not just profile_tasks... though the short name also works — try both, read the error)."
+  - |
+    The registration task, exactly (the shell block is an event log — deliberately
+    non-idempotent, same rule as the act 5 witness log):
+    ```yaml
+    - name: Register with the coordinator (vendor daemon, fragile)
+      ansible.builtin.shell: |
+        echo "LOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+        sleep 1
+        echo "UNLOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+      delegate_to: lb01
+      throttle: 1
+    ```
+    And the maintenance step can be as simple as a `sleep 1` command with changed_when: false — it exists so free strategy has something to be free about.
+
+checks:
+  - id: cfg-dials
+    desc: "ansible.cfg: forks raised, pipelining on, profiling enabled"
+    type: local_file_contains
+    path: "ansible.cfg"
+    patterns: ["(?im)^forks\\s*=\\s*15", "(?im)^pipelining\\s*=\\s*True", "(?i)profile_tasks"]
+    fail: "dana: ansible.cfg is missing a dial — forks = 15, pipelining = True, and the profile_tasks callback. Check the SECTIONS: pipelining lives under [ssh_connection], and a setting in the wrong section is silently ignored (ansible-config dump --only-changed exposes that)."
+  - id: free-strategy
+    desc: "the maintenance play runs strategy: free"
+    type: local_command
+    cmd: "grep -Eq '^\\s*strategy:\\s*free\\s*$' act7/maintenance.yml"
+    expect: {rc: 0}
+    fail: "dana: no strategy: free in act7/maintenance.yml. Without it the whole sweep marches in lockstep and the slowest box sets everyone's pace — the exact thing we're done with."
+  - id: leash-declared
+    desc: "the fragile registration is leashed with throttle: 1"
+    type: local_command
+    cmd: "grep -Eq '^\\s*throttle:\\s*1\\s*$' act7/maintenance.yml"
+    expect: {rc: 0}
+    fail: "carol: I don't see throttle: 1 on the registration task. Free strategy WITHOUT the leash is how the vendor daemon eats its state file. The keyword goes on the task."
+  - id: profiled-run
+    desc: "a fresh run completes and prints the task-duration table"
+    type: local_command
+    cmd: "ansible-playbook act7/maintenance.yml 2>&1 | grep -E '[0-9]+\\.[0-9]{2}s'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: either the play failed or no timing table appeared at the end of the output. profile_tasks prints per-task durations after the recap — no table, no callback, no number for priya."
+  - id: coordination-audit
+    desc: "carol's audit: registrations never overlapped (all runs, all boxes)"
+    type: command
+    host: lb01
+    cmd: |
+      python3 - <<'PYEOF'
+      import sys
+      open_host, pairs = None, 0
+      for line in open('/var/log/nimbus/coordination.log'):
+          parts = line.split()
+          if len(parts) < 3 or parts[0] not in ('LOCK', 'UNLOCK'):
+              continue
+          if parts[0] == 'LOCK':
+              if open_host is not None:
+                  print(f"INTERLEAVED: {parts[1]} entered while {open_host} held the lock")
+                  sys.exit(1)
+              open_host = parts[1]
+          else:
+              if open_host != parts[1]:
+                  print(f"BAD PAIR: UNLOCK {parts[1]} while open={open_host}")
+                  sys.exit(1)
+              open_host, pairs = None, pairs + 1
+      if open_host is not None:
+          print(f"UNFINISHED: {open_host} locked and never unlocked")
+          sys.exit(1)
+      if pairs < 5:
+          print(f"only {pairs} registrations logged, expected >=5")
+          sys.exit(1)
+      print("AUDIT CLEAN:", pairs, "serialized registrations")
+      PYEOF
+    expect: {rc: 0, stdout_contains: "AUDIT CLEAN"}
+    fail: "carol: the coordination log on lb01 fails audit (see observed). INTERLEAVED means the throttle isn't on the task (or isn't 1); missing registrations mean a box never ran the sweep — hosts: all means all."
+
+solution: |
+  `ansible.cfg` additions:
+  ```ini
+  [defaults]
+  forks = 15
+  callbacks_enabled = ansible.posix.profile_tasks
+
+  [ssh_connection]
+  pipelining = True
+  ```
+
+  `~/nimbus/act7/maintenance.yml`:
+  ```yaml
+  ---
+  - name: Coordination log home
+    hosts: lb01
+    become: true
+    gather_facts: false
+    tasks:
+      - name: Log directory exists
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+
+  - name: Maintenance sweep, every box at its own pace
+    hosts: all
+    become: true
+    gather_facts: false
+    strategy: free
+    tasks:
+      - name: Per-host maintenance step (stands in for the real 40 minutes)
+        ansible.builtin.command: sleep 1
+        changed_when: false
+
+      - name: Register with the coordinator (vendor daemon, fragile)
+        ansible.builtin.shell: |
+          echo "LOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+          sleep 1
+          echo "UNLOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+        delegate_to: lb01
+        throttle: 1
+  ```
+
+  **Commentary.** The mental model worth keeping is *scopes of
+  parallelism*: `forks` bounds the fleet-wide conversation, `strategy`
+  decides whether hosts march or sprint, `serial` batches a play,
+  `throttle` guards a task, `run_once` collapses one. Fast-by-default,
+  careful-by-exception — you inverted the old posture, and the audit log
+  proves the exception held under the new speed. And notice what
+  profile_tasks did to the conversation: "it feels faster" became a
+  sorted table with seconds in it. Feelings don't renew contracts;
+  tables do.
+
+debrief: |
+  > **carol:** audit clean — five registrations, single file, zero
+  > interleave, at full sprint. the vendor daemon survives another
+  > quarter. its state file and I are both relieved.
+  >
+  > **dana:** profile table says the whole sweep is now bounded by the
+  > slowest single box instead of the SUM of boxes. that's the shape of
+  > scaling — priya, your "minutes not hours" is now arithmetic, not
+  > optimism.
+  >
+  > **priya:** I'm putting the table in the deck. ALSO. two things
+  > arrived today: the third server I bought during the Series A —
+  > remember "we'll see"? we SAW, it's a monitoring box — and the new
+  > ops hire's start date. it's TOMORROW. dana says you're doing the
+  > handover. dana says it'll be poetic. dana won't elaborate.
+
+  What you learned: forks / pipelining / strategy: free as the speed
+  dials, throttle as the per-task leash, and profile_tasks as the
+  receipts.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      roles_path = roles
+      vault_password_file = .vault_pass
+      fact_caching = jsonfile
+      fact_caching_connection = .facts_cache
+      library = library
+      forks = 15
+      callbacks_enabled = ansible.posix.profile_tasks
+
+      [ssh_connection]
+      pipelining = True
+    act7/maintenance.yml: |
+      ---
+      - name: Coordination log home
+        hosts: lb01
+        become: true
+        gather_facts: false
+        tasks:
+          - name: Log directory exists
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+      - name: Maintenance sweep, every box at its own pace
+        hosts: all
+        become: true
+        gather_facts: false
+        strategy: free
+        tasks:
+          - name: Per-host maintenance step (stands in for the real 40 minutes)
+            ansible.builtin.command: sleep 1
+            changed_when: false
+
+          - name: Register with the coordinator (vendor daemon, fragile)
+            ansible.builtin.shell: |
+              echo "LOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+              sleep 1
+              echo "UNLOCK {{ inventory_hostname }} $(date +%s%N)" >> /var/log/nimbus/coordination.log
+            delegate_to: lb01
+            throttle: 1
+  commands:
+    - "ansible-playbook act7/maintenance.yml"

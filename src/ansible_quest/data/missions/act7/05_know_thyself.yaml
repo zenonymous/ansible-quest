@@ -1,0 +1,322 @@
+id: act7-05
+act: 7
+n: 5
+title: "Know Thyself"
+concept: "Custom facts (facts.d), ansible_local, and fact caching"
+hosts: [web01, web02, web03, db01, lb01]
+
+briefing: |
+  > **#ops-fires** — 09:21
+  >
+  > **carol:** Meridian item 19: "provide a system inventory including
+  > asset attributes (role, tier, owner) for each host." dana's draft
+  > answer was a screenshot of the inventory graph, which is close, but
+  > the reviewer asked a mean follow-up: "how do you know an individual
+  > SERVER agrees with your inventory's opinion of it?"
+  >
+  > **dana:** …huh. the inventory says web02 is an app-tier box. web02
+  > itself has no idea what it is. if someone repurposed it by hand — a
+  > gerald move if there ever was one — nothing would notice the
+  > disagreement.
+  >
+  > **carol:** so: each box should carry its OWN identity card, written
+  > at provision time, readable by ansible like any other fact. then the
+  > inventory's opinion and the box's self-image can be compared,
+  > forever, by machine.
+  >
+  > **dana:** and while you're in fact-land — every play we run spends
+  > its first seconds re-interviewing five boxes about facts that
+  > haven't changed since the last play. carol found the setting for
+  > that too. she's on a roll. it's frightening.
+
+  Today the fleet gets self-knowledge: **custom facts** in
+  `/etc/ansible/facts.d`, surfaced as **`ansible_local`**, plus **fact
+  caching** so gathering stops being a tax.
+
+explainer: |
+  **Custom facts: the box's side of the story.** At gather time, Ansible
+  reads `/etc/ansible/facts.d/*.fact` on each host. A `.fact` file is
+  either static JSON/INI, or an executable that prints JSON. Whatever it
+  says appears under `ansible_local.<filename>`:
+
+  ```
+  /etc/ansible/facts.d/nimbus.fact       # containing {"tier": "edge", ...}
+            ⇩ gather
+  ansible_local.nimbus.tier              # → "edge"
+  ```
+
+  The elegant loop you'll build today: the *inventory* knows each host's
+  tier (your `constructed` plugin computes `nimbus_tier` — Act 5 pays
+  another dividend), and you'll **template that knowledge onto the box
+  itself**:
+
+  ```yaml
+  - name: Identity card directory
+    ansible.builtin.file:
+      path: /etc/ansible/facts.d
+      state: directory
+      mode: "0755"
+
+  - name: Identity card
+    ansible.builtin.template:
+      src: templates/nimbus.fact.j2      # renders {"tier": "{{ nimbus_tier }}", ...}
+      dest: /etc/ansible/facts.d/nimbus.fact
+      mode: "0644"
+  ```
+
+  From then on ANY play — including ad-hoc `ansible web02 -m setup -a
+  'filter=ansible_local'` — can ask the box who it is, even if the
+  inventory that stamped it is nowhere in sight. Config drift between
+  "what we think it is" and "what it says it is" becomes a comparable,
+  alertable condition.
+
+  **One timing trap:** facts are gathered at play *start*, so a fact file
+  written mid-play isn't in `ansible_local` yet. Re-gather explicitly
+  when you need it in the same play:
+
+  ```yaml
+  - name: Re-read local facts (we just wrote one)
+    ansible.builtin.setup:
+      filter: ansible_local
+  ```
+
+  **Fact caching: stop re-interviewing the fleet.** Gathering costs a
+  round-trip per host per play. A cache keeps the last gathered facts on
+  the control node — two lines in `ansible.cfg`:
+
+  ```ini
+  [defaults]
+  fact_caching = jsonfile
+  fact_caching_connection = .facts_cache
+  ```
+
+  Now every gather also writes `.facts_cache/<hostname>` as JSON on your
+  workstation. Two immediate wins, one warning. Wins: (1) tooling — the
+  cache is a queryable, greppable snapshot of the whole fleet's facts;
+  (2) speed *when combined* with `gathering = smart`, which skips
+  re-gathering hosts whose facts are cached. Warning: smart gathering
+  trades freshness for speed — a cache that outlives reality serves
+  *stale* facts, so it needs a timeout you've thought about. Today: cache
+  on (the snapshot is the audit artifact carol wants), smart gathering
+  left for when the fleet is big enough to hurt. (Add `.facts_cache/` to
+  `.gitignore` — fleet state is not source code.)
+
+objectives:
+  - "`~/nimbus/act7/identity.yml` on ALL boxes: template `/etc/ansible/facts.d/nimbus.fact` — JSON with `tier` = the inventory's `nimbus_tier` for that host, `managed_by` = `ansible-quest-ops`"
+  - "Same play, after a re-gather: write `/etc/nimbus/identity.conf` with `tier=…` and `host=…` lines rendered FROM `ansible_local.nimbus` (the box's own card, not the inventory var — that's the point)"
+  - "`ansible.cfg` gains jsonfile fact caching into `.facts_cache` (and `.gitignore` grows a line)"
+  - "Proof: `ansible lb01 -m setup -a 'filter=ansible_local'` reports tier `edge`, and `.facts_cache/` holds a JSON file per host after a run"
+  - "Re-run: changed=0"
+
+hints:
+  - "Play shape: file (facts.d dir) → template (nimbus.fact from nimbus_tier) → setup with filter: ansible_local (the re-gather!) → file (/etc/nimbus dir) → copy whose content interpolates ansible_local.nimbus.tier. Then two config lines in ansible.cfg. Sanity-check a card by hand: ansible web01 -m command -a 'cat /etc/ansible/facts.d/nimbus.fact'"
+  - "'ansible_local.nimbus is undefined' in the copy task = the re-gather is missing or AFTER the copy (facts load at play start; you wrote the file mid-play). If .facts_cache never appears, the cfg lines are misspelled or in the wrong section — both live under [defaults], and the path is relative to where you run ansible."
+  - |
+    The fact template (act7/templates/nimbus.fact.j2) and the identity task:
+    ```jinja
+    {"tier": "{{ nimbus_tier }}", "managed_by": "ansible-quest-ops", "commissioned": "act7"}
+    ```
+    ```yaml
+    - name: The box writes down who it is
+      ansible.builtin.copy:
+        content: |
+          tier={{ ansible_local.nimbus.tier }}
+          host={{ inventory_hostname }}
+          managed_by={{ ansible_local.nimbus.managed_by }}
+        dest: /etc/nimbus/identity.conf
+        mode: "0644"
+    ```
+
+checks:
+  - id: identity-card-everywhere
+    desc: "every box carries /etc/ansible/facts.d/nimbus.fact"
+    type: file_contains
+    hosts: [all]
+    path: /etc/ansible/facts.d/nimbus.fact
+    patterns: ["\"tier\"", "ansible-quest-ops"]
+    fail: "carol: a box has no identity card (or it's missing tier/managed_by). /etc/ansible/facts.d/nimbus.fact, valid JSON, templated from the inventory's nimbus_tier."
+  - id: lb-knows-its-edge
+    desc: "lb01's own card says tier edge (inventory opinion, embodied)"
+    type: file_contains
+    host: lb01
+    path: /etc/nimbus/identity.conf
+    patterns: ["^tier=edge$"]
+    fail: "dana: lb01's identity.conf doesn't say tier=edge. The constructed plugin computes nimbus_tier per host — if every box got the same tier, you hardcoded the template instead of templating it."
+  - id: web-knows-its-app
+    desc: "web boxes' cards say tier app"
+    type: file_contains
+    hosts: [web01, web02, web03]
+    path: /etc/nimbus/identity.conf
+    patterns: ["^tier=app$"]
+    fail: "dana: a web box's identity.conf doesn't say tier=app. Same template, different data per host — that's the whole trick."
+  - id: card-names-its-owner
+    desc: "identity.conf's host= line matches the actual box (no copy-paste identity theft)"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /etc/nimbus/identity.conf
+    pairs:
+      - {shell: "hostname", template: "host={out}"}
+    fail: "carol: a box's identity.conf names a DIFFERENT host. If every card says web01, your copy content hardcodes it — inventory_hostname, not a string you typed."
+  - id: adhoc-sees-local-facts
+    desc: "ad-hoc setup surfaces ansible_local (the card is a real fact)"
+    type: local_command
+    cmd: "ansible lb01 -m setup -a 'filter=ansible_local'"
+    expect: {rc: 0, stdout_contains: "edge"}
+    fail: "carol: `ansible lb01 -m setup -a 'filter=ansible_local'` doesn't show the card. If the file exists on lb01 but gathering can't see it, the filename must end in .fact and contain valid JSON — a stray comma makes the whole card vanish silently."
+  - id: cache-wired
+    desc: "ansible.cfg declares jsonfile fact caching into .facts_cache"
+    type: local_file_contains
+    path: "ansible.cfg"
+    patterns: ["(?im)^fact_caching\\s*=\\s*jsonfile", "(?im)^fact_caching_connection\\s*=\\s*\\.facts_cache"]
+    fail: "dana: ansible.cfg doesn't declare the cache (fact_caching = jsonfile, fact_caching_connection = .facts_cache, both under [defaults])."
+  - id: cache-populated
+    desc: "the cache holds a facts snapshot per host"
+    type: local_command
+    cmd: "grep -ql ansible_local .facts_cache/*lb01"
+    expect: {rc: 0}
+    fail: "carol: .facts_cache has no lb01 snapshot (or it lacks ansible_local). The cache fills on gather — run the play or the ad-hoc setup and it materializes. If it's empty after that, the cfg lines aren't landing. (The plugin prefixes filenames — look, don't assume.)"
+  - id: idempotent
+    desc: "the identity play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act7/identity.yml"
+    fail: "dana: not changed=0 on re-run. If the fact template 'changes' every time, something non-deterministic snuck into it — identity cards don't contain timestamps for exactly this reason."
+
+solution: |
+  `~/nimbus/act7/templates/nimbus.fact.j2`:
+  ```jinja
+  {"tier": "{{ nimbus_tier }}", "managed_by": "ansible-quest-ops", "commissioned": "act7"}
+  ```
+
+  `~/nimbus/act7/identity.yml`:
+  ```yaml
+  ---
+  - name: The fleet learns who it is
+    hosts: all
+    become: true
+    tasks:
+      - name: Identity card directory
+        ansible.builtin.file:
+          path: /etc/ansible/facts.d
+          state: directory
+          mode: "0755"
+
+      - name: Identity card (inventory opinion, embodied)
+        ansible.builtin.template:
+          src: templates/nimbus.fact.j2
+          dest: /etc/ansible/facts.d/nimbus.fact
+          mode: "0644"
+
+      - name: Re-read local facts (we just wrote one)
+        ansible.builtin.setup:
+          filter: ansible_local
+
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: The box writes down who it is
+        ansible.builtin.copy:
+          content: |
+            tier={{ ansible_local.nimbus.tier }}
+            host={{ inventory_hostname }}
+            managed_by={{ ansible_local.nimbus.managed_by }}
+          dest: /etc/nimbus/identity.conf
+          mode: "0644"
+  ```
+
+  `ansible.cfg` gains (under `[defaults]`):
+  ```ini
+  fact_caching = jsonfile
+  fact_caching_connection = .facts_cache
+  ```
+  …and `.gitignore` gains `.facts_cache/`.
+
+  **Commentary.** Trace the tier value's journey: docker labels →
+  dynamic inventory → constructed plugin (`nimbus_tier`) → template →
+  a file ON the box → gathered back as `ansible_local.nimbus.tier` →
+  rendered into identity.conf. Inventory opinion became embodied fact,
+  and now the two can be *diffed* — which is what the auditor was really
+  asking for. The deliberate detour through `ansible_local` in the last
+  task (instead of using `nimbus_tier` directly) is the mission's point:
+  it proves the box's self-image, not the inventory's memo. And the
+  cache: `.facts_cache/` is now a machine-readable census of the fleet
+  that refreshes on every play. carol has already written a jq one-liner
+  against it. of course she has.
+
+debrief: |
+  > **carol:** item 19: "each host carries a machine-readable identity
+  > declaring role, tier and owner; a fleet-wide facts snapshot is
+  > maintained continuously." I attached lb01's card AND the cache file
+  > it produces. the Meridian reviewer sent back a thumbs-up emoji.
+  > we are THREE items from done.
+  >
+  > **marcus:** jeff knows who he is now. tier app. managed. I feel like
+  > a proud parent.
+  >
+  > **dana:** next up, a different kind of self-improvement. remember the
+  > vendor deploy tool that lies about its exit code? bob found ANOTHER
+  > vendor gem — and this time, instead of wrapping the lie in
+  > failed_when, we're going to replace it with a tool that tells the
+  > truth natively. we're going to write our own module. yes, with
+  > python. no, it's not scary. mostly.
+
+  What you learned: facts.d + ansible_local, embodying inventory
+  knowledge on hosts, mid-play re-gathering, and jsonfile fact caching.
+
+autoplay:
+  files:
+    .gitignore: |
+      .vault_pass
+      .facts_cache/
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      roles_path = roles
+      vault_password_file = .vault_pass
+      fact_caching = jsonfile
+      fact_caching_connection = .facts_cache
+    act7/templates/nimbus.fact.j2: |
+      {"tier": "{{ nimbus_tier }}", "managed_by": "ansible-quest-ops", "commissioned": "act7"}
+    act7/identity.yml: |
+      ---
+      - name: The fleet learns who it is
+        hosts: all
+        become: true
+        tasks:
+          - name: Identity card directory
+            ansible.builtin.file:
+              path: /etc/ansible/facts.d
+              state: directory
+              mode: "0755"
+
+          - name: Identity card (inventory opinion, embodied)
+            ansible.builtin.template:
+              src: templates/nimbus.fact.j2
+              dest: /etc/ansible/facts.d/nimbus.fact
+              mode: "0644"
+
+          - name: Re-read local facts (we just wrote one)
+            ansible.builtin.setup:
+              filter: ansible_local
+
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: The box writes down who it is
+            ansible.builtin.copy:
+              content: |
+                tier={{ ansible_local.nimbus.tier }}
+                host={{ inventory_hostname }}
+                managed_by={{ ansible_local.nimbus.managed_by }}
+              dest: /etc/nimbus/identity.conf
+              mode: "0644"
+  commands:
+    - "ansible-playbook act7/identity.yml"
