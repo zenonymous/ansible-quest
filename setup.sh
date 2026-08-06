@@ -130,6 +130,8 @@ if [[ "$SMOKE" == 1 ]]; then
     say "Smoke test: booting a throwaway server and pinging it with Ansible"
     NAME=quest-smoke
     docker rm -f "$NAME" >/dev/null 2>&1 || true
+    # --cgroupns=host is `docker run`'s spelling of the compose fleet's
+    # `cgroup: host` (docker_env.compose_spec) — same nested-systemd chain.
     docker run -d --name "$NAME" --privileged --cgroupns=host \
         --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
         -p 127.0.0.1:2299:22 "$IMAGE" >/dev/null

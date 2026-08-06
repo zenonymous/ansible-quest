@@ -137,7 +137,7 @@ The story only advances on a passing check.
 
 ```bash
 tests/e2e.sh            # fresh setup + unit tests + auto-play Acts 1-2
-tests/e2e.sh all        # auto-play all 30 missions (slow)
+tests/e2e.sh all        # auto-play all missions (~10 min)
 ```
 
 The autoplayer provisions each mission's fleet, first asserts the checks
