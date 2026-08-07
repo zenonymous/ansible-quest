@@ -1,0 +1,272 @@
+id: act9-02
+act: 9
+n: 2
+title: "Lookups Run Here"
+concept: "Where code executes: lookups evaluate on the control node, slurp reads the target — and query() vs lookup(), env, pipe"
+hosts: [web01, cache01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &nodeid |
+      mkdir -p /etc/silverpine
+      printf 'SP-%s-%s\n' "$(hostname)" "$(hostname | cksum | cut -d' ' -f1)" > /etc/silverpine/node-id
+      chmod 644 /etc/silverpine/node-id
+  - host: cache01
+    cmd: *nodeid
+  - host: monitor01
+    cmd: *nodeid
+
+workspace_files:
+  data/silverpine.license: |
+    SPL-2019-8842-NIMBUS
+
+briefing: |
+  > **#ops-fires** — 14:40
+  >
+  > **bob:** every Silverpine box has a file at /etc/silverpine/node-id.
+  > different value on each one. their old billing system keyed off it,
+  > so if we ever want to reconcile what we bought against what they
+  > invoiced, we need it recorded.
+  >
+  > **carol:** and the license. one key, in the acquisition paperwork,
+  > which is now a file in our repo. it applies to the whole estate.
+  >
+  > **dana:** so: one report per box, carrying both. the license comes
+  > from *our repo*, on the control node. the node-id comes from *the
+  > box itself*.
+  >
+  > **sam:** that's the same task twice with different paths, right?
+  >
+  > **dana:** it is absolutely not, and this is the single most
+  > misunderstood thing in Ansible. I've watched a senior engineer lose
+  > a Thursday to it. read the file paths and ask yourself, every time:
+  > *which machine is this sentence about?*
+
+  Two values, two files, two completely different machines. Get this
+  distinction wrong and you'll write playbooks that quietly report the
+  control node's opinion about every server you own.
+
+explainer: |
+  **Lookups run on the control node. Always. Every time.**
+
+  ```yaml
+  {{ lookup('file', '/etc/silverpine/node-id') }}
+  ```
+
+  That does *not* read the file on the host being configured. It reads it on
+  the machine running `ansible-playbook` — your laptop. If your laptop has
+  no such file you get an error; if your laptop happens to *have* one, you
+  get something far worse than an error, which is a plausible wrong answer
+  written identically onto two hundred servers.
+
+  This is not a wart, it's the design. Templates and lookups are how a play
+  is *assembled*, and assembly happens where Ansible is running. Only
+  modules execute on the target.
+
+  **To read a file on the target, use a module.** `slurp` fetches it
+  (base64-encoded, because files aren't always text):
+
+  ```yaml
+  - name: What does this box call itself?
+    ansible.builtin.slurp:
+      src: /etc/silverpine/node-id
+    register: node
+
+  # later:  {{ node.content | b64decode | trim }}
+  ```
+
+  `ansible.builtin.stat` (does it exist? what mode?) and `command: cat` are
+  the other two ways; `slurp` is the idiomatic one for "I want the contents
+  as a variable". Note the `| trim` — the file ends in a newline and you
+  almost never want it.
+
+  **The rule of thumb.** Ask what the sentence is *about*:
+
+  | you want | it lives on | use |
+  |---|---|---|
+  | a file in your repo | control node | `lookup('file', ...)` |
+  | a file on the server | target | `slurp` / `stat` / `command` |
+  | an environment variable of the person running the play | control node | `lookup('env', 'USER')` |
+  | the output of a command on your laptop | control node | `lookup('pipe', 'git rev-parse HEAD')` |
+  | the output of a command on the server | target | `command:` + `register:` |
+
+  That `pipe` row is genuinely useful — stamping the deploying commit into a
+  config file is one line — and genuinely dangerous, because it runs
+  arbitrary shell on your machine every time the play is parsed.
+
+  **`query()` vs `lookup()`.** `lookup()` returns a *string* (comma-joining
+  multiple results, which surprises everyone once); `query()` — alias `q()` —
+  always returns a *list*. When you're looping, you want `query`:
+
+  ```yaml
+  loop: "{{ query('fileglob', 'data/*.json') }}"   # a real list
+  ```
+
+  **Everything is a lookup underneath.** `with_items` was historically
+  `lookup('items', ...)`, `vars_files` reads on the control node, and
+  templates render there too. Once you internalise "assembly happens here,
+  execution happens there", a whole category of baffling Ansible behaviour
+  becomes obvious.
+
+objectives:
+  - "`~/nimbus/act9/provenance.yml` writes `/etc/nimbus/provenance.txt` on every host in the fleet"
+  - "It carries `license=` — read from `data/silverpine.license` **in your repo**, so it is identical on every box"
+  - "It carries `node_id=` — read from `/etc/silverpine/node-id` **on that box**, so it differs on every box"
+  - "It carries `active_systems=` — the count of active systems in `data/estate.json`, again from the repo"
+  - "Do it without shelling out to `cat` for the license, and without pretending the control node knows each box's node-id"
+  - "Re-running changes nothing"
+
+hints:
+  - "Two sources, two mechanisms: `lookup('file', '../data/silverpine.license') | trim` for the repo file (playbook-relative, so `../`), and an `ansible.builtin.slurp` task registered and then `| b64decode | trim` for the box's own file. Compare them by hand first: `ansible all -m slurp -a 'src=/etc/silverpine/node-id' --become`"
+  - "If every box reports the SAME node_id, you used a lookup for it and are reading the control node — that's the whole lesson, and it's why the check compares each report against the value living on that specific box. If the play dies with 'could not locate file /etc/silverpine/node-id', same cause: the control node doesn't have one. If node_id has a stray newline, add `| trim`."
+  - |
+    The two halves, exactly:
+    ```yaml
+    - name: What does this box call itself?
+      ansible.builtin.slurp:
+        src: /etc/silverpine/node-id
+      register: node
+
+    - name: Provenance record
+      ansible.builtin.copy:
+        dest: /etc/nimbus/provenance.txt
+        mode: "0644"
+        content: |
+          license={{ lookup('file', '../data/silverpine.license') | trim }}
+          node_id={{ node.content | b64decode | trim }}
+          active_systems={{ systems | selectattr('Status', 'eq', 'active') | list | length }}
+    ```
+
+checks:
+  - id: node-id-is-the-boxs-own
+    desc: "each box's report carries ITS OWN node-id, read from itself"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /etc/nimbus/provenance.txt
+    pairs:
+      - {shell: "cat /etc/silverpine/node-id", template: "node_id={out}"}
+    fail: "dana: a box's provenance report doesn't carry the node-id that is actually on that box. If they all show the same value you read it with a lookup — that's the control node's file, not the server's. slurp the target."
+  - id: license-comes-from-the-repo
+    desc: "every box carries the licence key from the repo, identically"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/provenance.txt
+    patterns: ["^license=SPL-2019-8842-NIMBUS$"]
+    fail: "carol: the licence line is missing or mangled. It lives in data/silverpine.license in our repo — one `lookup('file', ...)` on the control node, `| trim` to lose the newline, same value everywhere."
+  - id: derived-count-is-right
+    desc: "the report counts the active systems from the export"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/provenance.txt
+    patterns: ["^active_systems=2$"]
+    fail: "bob: active_systems should be 2 — the export lists four systems and two of them are decommissioned. Filter, then `| length`."
+  - id: no-cat-in-sight
+    desc: "the box's own file was read with a module, not scraped"
+    type: local_command
+    cmd: "! grep -qE '(command|shell):.*cat .*/etc/silverpine' act9/provenance.yml"
+    expect: {rc: 0}
+    fail: "dana: you're shelling out to `cat` for the node-id. It works, and it's the habit that makes playbooks unreadable and non-idempotent — `slurp` is the module that exists for exactly this. (Reading a file on the target is a module's job; reading one in your repo is a lookup's.)"
+  - id: provenance-is-idempotent
+    desc: "writing the provenance record twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act9/provenance.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. A slurp reports no change (it only reads); if something here is churning it'll be a `command` without `changed_when: false`."
+
+solution: |
+  `~/nimbus/act9/provenance.yml`:
+  ```yaml
+  ---
+  - name: Record where each box came from
+    hosts: all
+    become: true
+    vars_files: [../data/estate.json]
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: What does this box call itself?
+        ansible.builtin.slurp:
+          src: /etc/silverpine/node-id
+        register: node
+
+      - name: Provenance record
+        ansible.builtin.copy:
+          dest: /etc/nimbus/provenance.txt
+          mode: "0644"
+          content: |
+            license={{ lookup('file', '../data/silverpine.license') | trim }}
+            node_id={{ node.content | b64decode | trim }}
+            active_systems={{ systems | selectattr('Status', 'eq', 'active') | list | length }}
+  ```
+
+  ```bash
+  ansible-playbook act9/provenance.yml
+  ansible all -m command -a 'cat /etc/nimbus/provenance.txt' --become   # same licence, different node-ids
+  ```
+
+  **Commentary.** Run that last command and look at the two lines together:
+  one is identical across the fleet, one is different on every box, and they
+  were produced by the same eight-line task. That's the mental model worth
+  keeping — a play is *assembled* on the control node and *executed* on the
+  target, and every variable you use comes from one side or the other of
+  that line.
+
+  The failure mode this prevents is nasty precisely because it isn't loud. A
+  lookup pointed at a target path usually errors out, which is fine — you
+  learn immediately. But when the control node happens to have a file at the
+  same path (`/etc/hostname`, `/etc/os-release`, `/etc/resolv.conf` — all
+  extremely tempting), you get no error at all. You get your laptop's
+  identity, faithfully written onto every server you own, and a report that
+  looks perfect.
+
+debrief: |
+  > **sam:** I did the thing. I used lookup for the node-id and every
+  > single box reported `SP-sams-laptop-2891`.
+  >
+  > **dana:** and now you will never do it again as long as you live.
+  > that's the cheapest lesson in this act.
+  >
+  > **bob:** reconciliation done. two node-ids, both match the invoice.
+  > we were billed for four.
+  >
+  > **carol:** of course we were.
+
+  What you learned: lookups and templates evaluate on the control node,
+  modules execute on the target; `slurp` + `b64decode` for a target's file;
+  `env` and `pipe` lookups; `query()` returns a list where `lookup()`
+  returns a string.
+
+autoplay:
+  files:
+    act9/provenance.yml: |
+      ---
+      - name: Record where each box came from
+        hosts: all
+        become: true
+        vars_files: [../data/estate.json]
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: What does this box call itself?
+            ansible.builtin.slurp:
+              src: /etc/silverpine/node-id
+            register: node
+
+          - name: Provenance record
+            ansible.builtin.copy:
+              dest: /etc/nimbus/provenance.txt
+              mode: "0644"
+              content: |
+                license={{ lookup('file', '../data/silverpine.license') | trim }}
+                node_id={{ node.content | b64decode | trim }}
+                active_systems={{ systems | selectattr('Status', 'eq', 'active') | list | length }}
+  commands:
+    - "ansible-playbook act9/provenance.yml"

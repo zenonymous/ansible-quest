@@ -1,0 +1,287 @@
+id: act9-05
+act: 9
+n: 5
+title: "Whose Value Wins"
+concept: "Merging two sources of truth: combine(recursive=True), layered defaults vs per-host overrides, and proving what a host actually resolved"
+hosts: [web01, cache01, db02]
+
+workspace_files:
+  inventory/group_vars/all.yml: |
+    ---
+    # Nimbus house policy. Applies to every box unless something overrides it.
+    nimbus_policy_base:
+      backup: nightly
+      retention_days: 30
+      limits:
+        max_conns: 100
+        timeout: 30
+  data/policy-overrides.yml: |
+    ---
+    # Per-box exceptions carried over from Silverpine's contracts.
+    # Anything not mentioned here keeps the Nimbus house value.
+    policy_overrides:
+      cache01:
+        limits:
+          max_conns: 500
+      db02:
+        retention_days: 90
+        limits:
+          timeout: 120
+
+briefing: |
+  > **#ops-fires** — 15:50
+  >
+  > **carol:** we have a problem with the Silverpine contracts. two of
+  > their boxes have customer commitments that differ from our house
+  > policy. cache01 was sold on 500 concurrent connections. db02's
+  > contract says ninety days of retention and a two-minute timeout.
+  >
+  > **dana:** and everything else about those boxes should follow OUR
+  > policy. nightly backups, our defaults, the lot.
+  >
+  > **sam:** easy — I'll write the full policy out per host.
+  >
+  > **carol:** absolutely not. then when we change house retention next
+  > quarter, cache01 and db02 quietly keep the old number, because
+  > somebody copied it in August and nobody remembers. that's how you get
+  > a compliance finding.
+  >
+  > **dana:** layer them. house policy underneath, contract exceptions on
+  > top, and *only* the keys the contract actually names get overridden.
+  > if the contract says nothing about backups, the box gets nightly
+  > backups because that's the house rule — not because someone
+  > remembered to type it.
+  >
+  > **priya:** and I want to be able to ask any box what it thinks its
+  > policy is, and get a straight answer.
+
+  Two sources of truth that both have a legitimate claim. The answer isn't
+  picking one — it's layering them so that each key has exactly one owner.
+
+explainer: |
+  **`combine` merges two dicts. The `recursive` flag decides how deep.**
+  Without it, `combine` is a shallow overwrite: any key present in the
+  override *replaces* the whole value underneath, nested dictionaries and
+  all.
+
+  ```yaml
+  base:     {backup: nightly, limits: {max_conns: 100, timeout: 30}}
+  override: {limits: {max_conns: 500}}
+
+  base | combine(override)                  # limits == {max_conns: 500}   ← timeout GONE
+  base | combine(override, recursive=True)  # limits == {max_conns: 500, timeout: 30}
+  ```
+
+  That first result is one of the great silent Ansible bugs. Nothing errors.
+  The dictionary is *smaller* than you expected, the key you didn't mention
+  has vanished, and you find out when a template renders an empty timeout
+  into a config file. `recursive=True` walks into nested dicts and merges
+  key by key, which is almost always what "override" means to a human.
+
+  (Lists don't merge — `combine` replaces them wholesale. `list_merge` gives
+  you `append`, `prepend`, `keep` and friends when you need something else.)
+
+  **Layering, in one line:**
+
+  ```yaml
+  vars:
+    policy: "{{ nimbus_policy_base
+                | combine(policy_overrides[inventory_hostname] | default({}), recursive=True) }}"
+  ```
+
+  Read the shape of it: base underneath, this host's exceptions on top,
+  `default({})` for the many hosts that have no exceptions at all. Every key
+  now has exactly one owner — the house file owns it unless a contract
+  explicitly claims it — and changing house policy next quarter changes it
+  *everywhere it wasn't deliberately overridden*.
+
+  **Where the base lives matters.** `nimbus_policy_base` sits in
+  `inventory/group_vars/all.yml`, beside the inventory, which is what makes
+  it visible to playbooks in subdirectories (a lesson this repo learned the
+  hard way in act 5 when `inventory` became a directory). Putting it in the
+  play would work and would also make it invisible to every other playbook
+  and to `ansible-inventory`.
+
+  **Proving what a host resolved.** When two layers disagree, don't reason
+  about it — ask:
+
+  ```bash
+  ansible-inventory --host cache01          # what the INVENTORY gives this host
+  ansible cache01 -m debug -a var=nimbus_policy_base
+  ansible-config dump --only-changed        # what settings are non-default
+  ```
+
+  `ansible-inventory --host` is the honest answer to "where is this variable
+  coming from", and it is much faster than reading four YAML files and
+  guessing.
+
+  **A word on `hash_behaviour`.** There's a global setting that makes *all*
+  dictionaries merge recursively instead of replacing. Don't. It changes the
+  semantics of every variable in the project, silently, including in roles
+  you installed from Galaxy that were written assuming the default. Merge
+  explicitly, where the reader can see it happening.
+
+objectives:
+  - "`~/nimbus/act9/policy.yml` renders `/etc/nimbus/policy.conf` on every box: `backup=`, `retention_days=`, `max_conns=`, `timeout=`"
+  - "Start from `nimbus_policy_base` (already in `inventory/group_vars/all.yml`) and layer this host's entry from `data/policy-overrides.yml` on top"
+  - "Merge **recursively** — a contract that names only `max_conns` must not delete `timeout`"
+  - "Hosts with no contract exception (web01) get the house policy, unchanged"
+  - "Don't write any policy value into the playbook: the numbers live in the two data files, not in your code"
+  - "Re-running changes nothing"
+
+hints:
+  - "One `vars:` entry does the whole job: `nimbus_policy_base | combine(policy_overrides[inventory_hostname] | default({}), recursive=True)`. Load the overrides with `vars_files: [../data/policy-overrides.yml]`. Check your merge before you render it: `ansible cache01 -m debug -a var=policy` after adding the var."
+  - "If cache01's timeout comes out empty or the template errors on `policy.limits.timeout`, you merged without `recursive=True` and the whole `limits` dict got replaced by the one key the contract mentioned. If every box gets the same values, `policy_overrides[inventory_hostname]` isn't finding the host — the keys in that file are bare hostnames. If a host with no entry crashes the play, it needs `| default({})`."
+  - |
+    The merge, exactly:
+    ```yaml
+    vars_files: [../data/policy-overrides.yml]
+    vars:
+      policy: "{{ nimbus_policy_base | combine(policy_overrides[inventory_hostname] | default({}), recursive=True) }}"
+    ```
+
+checks:
+  - id: contract-override-applies
+    desc: "cache01 gets its contracted 500 connections"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/policy.conf
+    patterns: ["^max_conns=500$"]
+    fail: "carol: cache01 was sold 500 concurrent connections and its policy file doesn't say so. That's the one key its contract overrides."
+  - id: recursive-merge-keeps-siblings
+    desc: "…without losing the house timeout that sits beside it"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/policy.conf
+    patterns: ["^timeout=30$", "^backup=nightly$", "^retention_days=30$"]
+    fail: "dana: cache01 kept its contracted max_conns but LOST the house timeout — its contract never mentioned timeout, so the house value of 30 should still be there. That's a shallow combine replacing the whole `limits` dict. Add `recursive=True` and read the difference carefully; this is the bug that doesn't announce itself."
+  - id: second-contract-applies
+    desc: "db02's two overrides apply and its unmentioned keys don't move"
+    type: file_contains
+    host: db02
+    path: /etc/nimbus/policy.conf
+    patterns: ["^retention_days=90$", "^timeout=120$", "^max_conns=100$", "^backup=nightly$"]
+    fail: "carol: db02's contract names retention (90) and timeout (120) and nothing else — so max_conns must still be the house 100 and backups still nightly. If max_conns vanished, that's the shallow merge again; if backup changed, something is overriding more than it was asked to."
+  - id: unclaimed-host-gets-house-policy
+    desc: "web01 has no contract exception and gets house policy throughout"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/policy.conf
+    patterns: ["^backup=nightly$", "^retention_days=30$", "^max_conns=100$", "^timeout=30$"]
+    fail: "dana: web01 isn't in the overrides file at all, so it should be pure house policy. If the play crashed on it instead, the lookup into policy_overrides needs `| default({})` for the hosts that aren't mentioned."
+  - id: base-lives-in-the-inventory
+    desc: "the house policy is inventory data, not numbers typed into the play"
+    type: local_command
+    cmd: "ansible-inventory --host cache01 | python3 -c \"import json,sys; d=json.load(sys.stdin); b=d['nimbus_policy_base']; assert b['backup']=='nightly' and b['limits']['timeout']==30, b; print('base ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "base ok"}
+    fail: "priya: `ansible-inventory --host cache01` should be able to tell me the house policy — that's what 'ask any box what it thinks' means. If the numbers only exist inside act9/policy.yml, nothing else in the repo can see them and no tool can audit them."
+  - id: policy-is-idempotent
+    desc: "rendering the merged policy twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act9/policy.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Same inputs, same merge, same file — if it churns, something in the rendered content isn't deterministic (dict ordering in a loop is the usual culprit; `| dictsort` fixes it)."
+
+solution: |
+  `~/nimbus/act9/policy.yml`:
+  ```yaml
+  ---
+  - name: Layer contract exceptions over house policy
+    hosts: all
+    become: true
+    vars_files: [../data/policy-overrides.yml]
+    vars:
+      policy: "{{ nimbus_policy_base
+                  | combine(policy_overrides[inventory_hostname] | default({}), recursive=True) }}"
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: The policy this box actually operates under
+        ansible.builtin.copy:
+          dest: /etc/nimbus/policy.conf
+          mode: "0644"
+          content: |
+            backup={{ policy.backup }}
+            retention_days={{ policy.retention_days }}
+            max_conns={{ policy.limits.max_conns }}
+            timeout={{ policy.limits.timeout }}
+  ```
+
+  ```bash
+  ansible-playbook act9/policy.yml
+  ansible cache01 -m debug -a var=policy          # see the merge itself
+  ansible-inventory --host cache01                 # see where the base comes from
+  ```
+
+  **Commentary.** Compare cache01 and db02 in the output. They have
+  different contracts, they override different keys, and neither of them has
+  a complete policy written down anywhere — yet both end up with all four
+  settings, and the two they didn't negotiate came from the house file. Next
+  quarter someone edits `retention_days` in `inventory/group_vars/all.yml`,
+  and web01 and cache01 follow while db02 correctly does not, because db02
+  *bought* ninety days.
+
+  That's the property Carol was protecting when she rejected "write the full
+  policy per host". Copied values are indistinguishable from deliberate
+  ones. A merge keeps the distinction alive in the code: the override file
+  is a list of *decisions*, and everything absent from it is a decision to
+  follow the default.
+
+  `recursive=True` is the whole thing hanging by one keyword — which is why
+  the check for it is a value nobody overrode. Shallow merges pass every
+  test you write about the keys you were thinking about.
+
+debrief: |
+  > **carol:** cache01: 500 connections, thirty-second timeout, nightly
+  > backups. db02: ninety days, two minutes, hundred connections. both
+  > contracts honoured, neither box carrying a stale copy of anything.
+  >
+  > **sam:** I did write it out per host first. then I diffed it against
+  > the merged version and there were two differences, and both of them
+  > were me typing the wrong number.
+  >
+  > **dana:** which is the argument, made better than I made it.
+  >
+  > **priya:** last thing. all of this — the export, the normalising, the
+  > contracts — is one bad row in one file away from configuring the
+  > fleet wrong, confidently, everywhere at once. before Monday I want a
+  > gate.
+
+  What you learned: `combine(recursive=True)` and the silent damage of the
+  shallow version, layering defaults with per-host exceptions,
+  `| default({})` for the unmentioned majority, where group_vars must live
+  to be seen, and `ansible-inventory --host` as the way to stop guessing.
+
+autoplay:
+  files:
+    act9/policy.yml: |
+      ---
+      - name: Layer contract exceptions over house policy
+        hosts: all
+        become: true
+        vars_files: [../data/policy-overrides.yml]
+        vars:
+          policy: "{{ nimbus_policy_base | combine(policy_overrides[inventory_hostname] | default({}), recursive=True) }}"
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: The policy this box actually operates under
+            ansible.builtin.copy:
+              dest: /etc/nimbus/policy.conf
+              mode: "0644"
+              content: |
+                backup={{ policy.backup }}
+                retention_days={{ policy.retention_days }}
+                max_conns={{ policy.limits.max_conns }}
+                timeout={{ policy.limits.timeout }}
+  commands:
+    - "ansible-playbook act9/policy.yml"

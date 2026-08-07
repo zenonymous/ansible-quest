@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 Ansible Quest is a terminal-native, story-driven game that teaches Ansible. The
-learner plays an ops hire at "Nimbus Labs" across 7 acts / 38 missions. Every
+learner plays an ops hire at "Nimbus Labs" across 9 acts / 50 missions. Every
 mission is validated against **real state on real (containerized) servers** —
 never by grading playbook text. The "servers" are Docker containers running
 Debian 13 with systemd + sshd, published on stable localhost ports.
@@ -20,7 +20,7 @@ environment is load-bearing, not incidental — see "Environment gotchas".
 ./setup.sh --no-smoke            # skip the smoke test
 
 tests/e2e.sh                     # fresh setup + unit tests + autoplay acts 1-2
-tests/e2e.sh all                 # ... + autoplay ALL 44 missions (~20 min; the only full check)
+tests/e2e.sh all                 # ... + autoplay ALL 50 missions (~22 min; the only full check)
 
 # Unit tests (no Docker needed): schema, state machine, compose gen, check runners
 ~/.ansible-quest/venv/bin/python -m pytest tests -q
@@ -125,7 +125,7 @@ README's Troubleshooting and mission-author sections.
   PID 1 in the containers is why. `setup.sh`'s smoke test verifies the whole
   nested chain before anything depends on it.
 
-## Six traps mission content falls into (none visible in the YAML)
+## Seven traps mission content falls into (none visible in the YAML)
 
 1. **A check Debian already satisfies proves nothing.** The autoplayer's
    negative gate only needs *one* failing pre-solution check, so another can be
@@ -150,7 +150,14 @@ README's Troubleshooting and mission-author sections.
    does nothing when the unit file physically lives in `/etc/systemd/system`
    (the mask symlink's own path), so act 8 stages units in
    `/usr/lib/systemd/system`.
-6. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
+6. **A check that runs the learner's playbook can wreck its own scenario.** Any
+   check invoking `ansible-playbook` mutates the fleet, and it runs during the
+   *negative* pass too — with the PREVIOUS mission's version of that file. Act
+   8-05 staged a maintenance box that an older brake-less `heal.yml` would
+   "heal"; act 9-04's first draft rendered an empty port and then failed its
+   own positive check. Stage scenarios so a wrong playbook cannot destroy
+   them, and order positive checks before negative ones.
+7. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
    arrive at whatever pip resolves. Molecule ≥ 6 dropped auto-injection of
    `ANSIBLE_ROLES_PATH`, so role scenarios must set it. Only `e2e.sh all`
    catches this class.

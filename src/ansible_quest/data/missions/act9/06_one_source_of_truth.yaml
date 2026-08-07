@@ -1,0 +1,393 @@
+id: act9-06
+act: 9
+n: 6
+title: "One Source of Truth"
+concept: "Capstone: a gate that validates the data before it can reach a host, then one entry point that turns the export into a configured estate"
+hosts: [web01, web02, cache01, db02, monitor01]
+
+setup:
+  - host: web01
+    cmd: &nodeid |
+      mkdir -p /etc/silverpine
+      printf 'SP-%s-%s\n' "$(hostname)" "$(hostname | cksum | cut -d' ' -f1)" > /etc/silverpine/node-id
+      chmod 644 /etc/silverpine/node-id
+  - host: web02
+    cmd: *nodeid
+  - host: cache01
+    cmd: *nodeid
+  - host: db02
+    cmd: *nodeid
+  - host: monitor01
+    cmd: *nodeid
+  - host: cache01
+    cmd: |
+      cat > /etc/silverpine/agent.conf <<'EOF'
+      ENABLED=no
+      POLL_SECONDS = 300
+      REGION=US-east-2
+      EOF
+      chmod 644 /etc/silverpine/agent.conf
+  - host: db02
+    cmd: |
+      cat > /etc/silverpine/agent.conf <<'EOF'
+      # AssetTrackr node agent
+      ENABLED = Yes
+      POLL_SECONDS=  45
+      REGION = eu-WEST-1
+      EOF
+      chmod 644 /etc/silverpine/agent.conf
+
+workspace_files:
+  data/estate-broken.json: |
+    {
+      "_comment": "QA's deliberately corrupted export. The gate must refuse this.",
+      "exported_at": "2026-08-06",
+      "systems": [
+        {"HostName": "CACHE01", "Role": "Cache", "Tier": "Edge", "Status": "active", "ram_gb": 4},
+        {"HostName": "CACHE01", "Role": "Cache", "Tier": "Edge", "Status": "retired", "ram_gb": 0},
+        {"HostName": "DB02", "Role": "Database", "Status": "active", "ram_gb": 16}
+      ]
+    }
+
+briefing: |
+  > **#ops-fires** — friday, 16:10
+  >
+  > **priya:** Monday we tell Meridian the Silverpine estate is under
+  > management. Before that I want one command that takes us from that
+  > export to a configured estate, and I want to know what happens when
+  > the export is wrong.
+  >
+  > **dana:** it's wrong constantly. AssetTrackr let people type into it
+  > for six years with no validation. we've already seen shouting
+  > hostnames and phantom systems.
+  >
+  > **carol:** QA made us a test case. it's a copy of the export with a
+  > duplicated host, a status of "retired" that means nothing, a RAM
+  > figure of zero, and a missing Tier. every one of those is a real
+  > thing that has been in a real export.
+  >
+  > **priya:** and if we fed that to the fleet today?
+  >
+  > **dana:** we'd configure a box from whichever duplicate row won,
+  > render an empty tier into a config file, and find out in about three
+  > weeks.
+  >
+  > **priya:** then the data gets a gate. it runs first, it runs on the
+  > control node, and if the export is malformed **nothing downstream
+  > executes at all**. one command, one entry point, and a fleet that
+  > refuses to act on nonsense.
+
+  Everything you've built this act, behind one door — and a lock on the
+  door that the data itself has to get past.
+
+explainer: |
+  **Composition, which you already know.** `import_playbook` stitches
+  finished playbooks into one operation, in order — the same move that built
+  `ops.yml` in act 7:
+
+  ```yaml
+  - name: Onboard the estate
+    ansible.builtin.import_playbook: act9/onboard-estate.yml
+  ```
+
+  Your entry point sits at the repo root, so its `playbook_dir` is the repo
+  root and `{{ playbook_dir }}/data/estate.json` finds the export. The
+  imported playbooks live in `act9/` and reach the same file as
+  `../data/estate.json`. Both are correct; both are relative to *their own
+  file*.
+
+  **The new idea: validate the data, not the run.** Every other guard in
+  this campaign has protected a *host* — check mode, idempotence,
+  maintenance windows, argument specs. This one protects the *input*, before
+  any host is in scope:
+
+  ```yaml
+  - name: Gate the source of truth
+    hosts: localhost
+    connection: local
+    gather_facts: false
+    any_errors_fatal: true
+    vars:
+      estate_file: "{{ playbook_dir }}/data/estate.json"
+    tasks:
+      - ansible.builtin.include_vars:
+          file: "{{ estate_file }}"
+
+      - name: The export is well formed
+        ansible.builtin.assert:
+          that:
+            - (systems | selectattr('Tier', 'defined') | list | length) == (systems | length)
+            - (systems | rejectattr('Status', 'in', ['active', 'decommissioned']) | list | length) == 0
+            - (systems | map(attribute='HostName') | list | length)
+              == (systems | map(attribute='HostName') | unique | list | length)
+          fail_msg: The export is malformed; refusing to configure anything from it.
+  ```
+
+  **`any_errors_fatal: true` is what makes it a gate rather than a
+  suggestion.** Without it, a failing play removes *those* hosts from the
+  run and later plays targeting other hosts carry on regardless — so a
+  localhost gate would fail, and then the fleet would get configured
+  anyway. With it, one failure aborts the entire playbook. Test that
+  claim, don't trust it: run the entry point against the broken export and
+  check that the later plays never even print their names.
+
+  **Why the gate runs on the control node.** The data is wrong or right
+  before any server is involved. Validating it on localhost costs one
+  fraction of a second, needs no connectivity, and fails identically for
+  everyone — which also means it works in CI, where there are no servers at
+  all.
+
+  **The vocabulary of a good assertion.** `selectattr('X', 'defined')`
+  counted against the total finds missing fields. `rejectattr('X', 'in',
+  [...])` finds values outside an enum. Comparing a list's length to its
+  `unique` length finds duplicates. Each `that:` entry is a separate claim,
+  so the failure output tells you *which* claim broke rather than "the data
+  is bad somehow".
+
+  **What you've actually built this act.** An export you don't control
+  arrives; the gate refuses it if it's malformed; filters drop what's dead;
+  normalisation makes the survivors consistent; the merge layers house
+  policy under contract exceptions; and an argument spec type-checks what
+  finally reaches a role. Five checkpoints between somebody else's
+  spreadsheet and a config file on a production box — which is roughly the
+  right number, because that spreadsheet has been edited by strangers since
+  2019.
+
+objectives:
+  - "`~/nimbus/estate.yml` at the repo root: a gate play, then imports of your `onboard-estate`, `provenance`, `normalise`, `policy` and `agent` playbooks"
+  - "The gate loads the export via `include_vars` from `{{ estate_file }}` (defaulting to `{{ playbook_dir }}/data/estate.json`) so it can be pointed at another file"
+  - "It asserts: every system has a `Tier`, every `Status` is `active` or `decommissioned`, `ram_gb` is above zero, and no hostname appears twice"
+  - "`any_errors_fatal: true` — a malformed export must stop the run before any imported play executes"
+  - "One command configures the estate: cards on the Silverpine boxes, provenance everywhere, normalised agent config, merged policy, and the agent role's contract enforced"
+  - "`ansible-playbook estate.yml` twice reports `changed=0`, and `ansible-lint estate.yml` is silent"
+
+hints:
+  - "Build the gate play first and run it alone against both files — `ansible-playbook estate.yml` and `ansible-playbook estate.yml -e estate_file=$PWD/data/estate-broken.json` — before you add a single import. Four separate entries under `that:` beats one big and-ed expression, because the output names the one that failed."
+  - "If the broken export fails the gate but the fleet still gets configured, you're missing `any_errors_fatal: true` — a failed play only removes those hosts, it doesn't stop the run. If `include_vars` can't find the file, remember the entry point is at the repo root, so it's `{{ playbook_dir }}/data/estate.json` with no `../`. If the gate passes the broken file, check the duplicate test compares `| length` against `| unique | list | length`."
+  - |
+    The four claims, exactly:
+    ```yaml
+    that:
+      - (systems | selectattr('Tier', 'defined') | list | length) == (systems | length)
+      - (systems | rejectattr('Status', 'in', ['active', 'decommissioned']) | list | length) == 0
+      - (systems | map(attribute='ram_gb') | select('lt', 1) | list | length) == 0
+      - (systems | map(attribute='HostName') | list | length) == (systems | map(attribute='HostName') | unique | list | length)
+    ```
+
+checks:
+  - id: gate-refuses-bad-data
+    desc: "the broken export is rejected and nothing downstream runs"
+    type: local_command
+    cmd: "ansible-playbook estate.yml -e estate_file=$PWD/data/estate-broken.json"
+    timeout: 600
+    expect:
+      rc: 2
+      stdout_not_regex: "Onboard the Silverpine estate"
+    fail: "priya: pointing the entry point at data/estate-broken.json must fail AND must not reach the imported plays. If the run failed but you can see 'Onboard the Silverpine estate' in the output, the gate flagged the problem and then the fleet got configured anyway — that's `any_errors_fatal: true` missing."
+  - id: estate-cards-rendered
+    desc: "the Silverpine boxes carry their estate cards"
+    type: file_contains
+    hosts: [cache01, db02]
+    path: /etc/nimbus/estate.conf
+    patterns: ["^owner=silverpine$"]
+    fail: "dana: an acquired box has no estate card after the full run. The onboarding play is imported second, right after the gate."
+  - id: outsiders-have-no-card
+    desc: "boxes outside the export still get none"
+    type: file_absent
+    host: web01
+    path: /etc/nimbus/estate.conf
+    fail: "dana: web01 isn't in the Silverpine export and shouldn't have an estate card. Composition mustn't quietly widen what the data said."
+  - id: normalisation-survived-composition
+    desc: "each acquired box's agent config is normalised from its own messy original"
+    type: file_contains
+    host: db02
+    path: /etc/nimbus/agent-normalised.conf
+    patterns: ["^enabled=(True|true)$", "^poll_seconds=45$", "^region=eu-west-1$"]
+    fail: "bob: db02's normalised agent config is wrong — its original says ENABLED = Yes, POLL_SECONDS=  45, REGION = eu-WEST-1. Same parser, same three lines, now running as part of the whole."
+  - id: merged-policy-everywhere
+    desc: "house policy reaches every box and contract exceptions still win"
+    type: command
+    hosts: [all]
+    cmd: "grep -q '^backup=nightly$' /etc/nimbus/policy.conf"
+    expect: {rc: 0}
+    fail: "carol: a box has no merged policy, or lost the house backup setting. Every box gets house policy; only the contracted keys differ."
+  - id: contract-exception-intact
+    desc: "cache01's contracted connection limit survived the whole pipeline"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/policy.conf
+    patterns: ["^max_conns=500$", "^timeout=30$"]
+    fail: "carol: cache01 must still show its contracted 500 connections AND the house timeout of 30. If timeout went missing, the recursive merge broke somewhere in composition."
+  - id: role-contract-enforced
+    desc: "the agent role ran with validated inputs on every box"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/agent.ini
+    patterns: ["^port=9911$", "^mode=active$"]
+    fail: "bob: /etc/nimbus/agent.ini is missing or wrong on a box. The agent play is part of the entry point too — and its argument spec means bad inputs would have stopped the run rather than landing here."
+  - id: provenance-is-per-box
+    desc: "every box still records its own node-id, not the control node's"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /etc/nimbus/provenance.txt
+    pairs:
+      - {shell: "cat /etc/silverpine/node-id", template: "node_id={out}"}
+    fail: "dana: a box's provenance line doesn't match the node-id on that box. Composition doesn't change where a lookup runs — that value still has to be slurped from the target."
+  - id: whole-pipeline-idempotent
+    desc: "the entire entry point re-runs at changed=0"
+    type: playbook_idempotent
+    playbook: "estate.yml"
+    timeout: 900
+    fail: "dana: the full run isn't idempotent. Each piece was clean on its own, so look for the one that behaves differently in company — and remember the gate itself only reads, so it should never report a change."
+  - id: lint-silent
+    desc: "ansible-lint has nothing to say about the pipeline"
+    type: local_command
+    cmd: "ansible-lint estate.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings on the thing that turns a stranger's spreadsheet into production config. It lints the imports too; a documented `# noqa: <rule>` is an acceptable answer, an undocumented one isn't."
+
+solution: |
+  `~/nimbus/estate.yml`:
+  ```yaml
+  ---
+  - name: Gate the source of truth
+    hosts: localhost
+    connection: local
+    gather_facts: false
+    any_errors_fatal: true
+    vars:
+      estate_file: "{{ playbook_dir }}/data/estate.json"
+    tasks:
+      - name: Load the export under test
+        ansible.builtin.include_vars:
+          file: "{{ estate_file }}"
+
+      - name: The export is well formed
+        ansible.builtin.assert:
+          that:
+            - (systems | selectattr('Tier', 'defined') | list | length) == (systems | length)
+            - (systems | rejectattr('Status', 'in', ['active', 'decommissioned']) | list | length) == 0
+            - (systems | map(attribute='ram_gb') | select('lt', 1) | list | length) == 0
+            - (systems | map(attribute='HostName') | list | length)
+              == (systems | map(attribute='HostName') | unique | list | length)
+          fail_msg: "{{ estate_file }} is malformed — refusing to configure anything from it."
+          success_msg: Export accepted.
+
+  - name: Onboard the estate
+    ansible.builtin.import_playbook: act9/onboard-estate.yml
+
+  - name: Record provenance
+    ansible.builtin.import_playbook: act9/provenance.yml
+
+  - name: Normalise the legacy agent config
+    ansible.builtin.import_playbook: act9/normalise.yml
+
+  - name: Apply merged policy
+    ansible.builtin.import_playbook: act9/policy.yml
+
+  - name: Configure the agents under contract
+    ansible.builtin.import_playbook: act9/agent.yml
+  ```
+
+  ```bash
+  ansible-playbook estate.yml                                        # the estate, configured
+  ansible-playbook estate.yml -e estate_file=$PWD/data/estate-broken.json   # refused, nothing runs
+  ansible-lint estate.yml
+  ```
+
+  **Commentary — the closing argument.** Run the broken case and watch where
+  it stops. Not on host seventeen. Not after writing three config files.
+  Before the first import, on a machine with no servers attached, in under a
+  second — because the question "is this data sane" never needed a server to
+  answer.
+
+  That's the shape of everything this act taught. Act 3 showed you variables;
+  this act was about the fact that in real work the variables come from
+  somewhere else, written by someone else, who left in 2024. You can't fix
+  the source. What you can do is refuse to propagate it: gate it, filter it,
+  normalise it, layer it deliberately, and type-check it at the last door
+  before it becomes a running system.
+
+  Nimbus now takes a stranger's spreadsheet and turns it into a managed
+  estate with one command — and the same command, handed a bad spreadsheet,
+  does nothing at all. Those two properties are the same property, and it
+  took six missions to earn both.
+
+debrief: |
+  > **#ops-fires** — monday, 09:00
+  >
+  > **carol:** Meridian's reviewer asked how we onboarded an acquired
+  > estate in a week. I showed her one file and one command, and the
+  > run where it refuses a corrupted export. she asked what happens if
+  > someone edits the export badly. I said nothing happens. she said
+  > "nothing happens" is the correct answer and wrote it down.
+  >
+  > **bob:** cache01 and db02 are configured, consistent with our fleet,
+  > and still honouring their own contracts. I didn't type a hostname
+  > all week.
+  >
+  > **sam:** I keep thinking about the duplicate row. it would have
+  > worked. it would have configured a box from whichever copy came
+  > second and everything would have looked green.
+  >
+  > **dana:** that's the one to remember. not the errors — the things
+  > that would have *worked*.
+  >
+  > **priya:** so what did we actually buy from Silverpine?
+  >
+  > **marcus:** two servers, a customer list, and a cautionary tale.
+  >
+  > **carol:** and their domain. I registered it personally. it points at
+  > nothing and it will point at nothing forever.
+
+  What you learned: validating data at the boundary with `assert`,
+  `any_errors_fatal` as the difference between a gate and a warning,
+  composing a data pipeline with `import_playbook`, and the habit that ties
+  the act together — never let a value reach a production box without
+  something between it and the box.
+
+  **Act 9 complete. Garbage in, nothing out.** 🗂️
+
+autoplay:
+  files:
+    estate.yml: |
+      ---
+      - name: Gate the source of truth
+        hosts: localhost
+        connection: local
+        gather_facts: false
+        any_errors_fatal: true
+        vars:
+          estate_file: "{{ playbook_dir }}/data/estate.json"
+        tasks:
+          - name: Load the export under test
+            ansible.builtin.include_vars:
+              file: "{{ estate_file }}"
+
+          - name: The export is well formed
+            ansible.builtin.assert:
+              that:
+                - (systems | selectattr('Tier', 'defined') | list | length) == (systems | length)
+                - (systems | rejectattr('Status', 'in', ['active', 'decommissioned']) | list | length) == 0
+                - (systems | map(attribute='ram_gb') | select('lt', 1) | list | length) == 0
+                - (systems | map(attribute='HostName') | list | length) == (systems | map(attribute='HostName') | unique | list | length)
+              fail_msg: "{{ estate_file }} is malformed — refusing to configure anything from it."
+              success_msg: Export accepted.
+
+      - name: Onboard the estate
+        ansible.builtin.import_playbook: act9/onboard-estate.yml
+
+      - name: Record provenance
+        ansible.builtin.import_playbook: act9/provenance.yml
+
+      - name: Normalise the legacy agent config
+        ansible.builtin.import_playbook: act9/normalise.yml
+
+      - name: Apply merged policy
+        ansible.builtin.import_playbook: act9/policy.yml
+
+      - name: Configure the agents under contract
+        ansible.builtin.import_playbook: act9/agent.yml
+  commands:
+    - "ansible-playbook estate.yml"

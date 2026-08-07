@@ -1,0 +1,296 @@
+id: act9-03
+act: 9
+n: 3
+title: "One Fact, Many Names"
+concept: "Shaping data at the point of capture: register projections, regex_findall, type coercion and default() for the rows that aren't there"
+hosts: [web01, cache01, db02]
+
+setup:
+  - host: web01
+    cmd: &agentconf |
+      mkdir -p /etc/silverpine
+      cat > /etc/silverpine/agent.conf <<'EOF'
+      # AssetTrackr node agent -- DO NOT EDIT (edited 2021-03-11, 2021-09-02, 2023-badly)
+      ENABLED = Yes
+      POLL_SECONDS=  30
+      REGION = eu-WEST-1
+      EOF
+      chmod 644 /etc/silverpine/agent.conf
+  - host: cache01
+    cmd: |
+      mkdir -p /etc/silverpine
+      cat > /etc/silverpine/agent.conf <<'EOF'
+      # AssetTrackr node agent
+      ENABLED=no
+      POLL_SECONDS = 300
+      REGION=US-east-2
+      EOF
+      chmod 644 /etc/silverpine/agent.conf
+  # db02 never had the agent installed. The playbook must cope, not crash.
+
+briefing: |
+  > **#ops-fires** — 09:20
+  >
+  > **bob:** the Silverpine boxes have an agent config. sort of. web01's
+  > says `ENABLED = Yes` with spaces round the equals. cache01's says
+  > `ENABLED=no` without. one region is `eu-WEST-1`, the other is
+  > `US-east-2`. poll interval is indented on one and not the other.
+  >
+  > **bob:** and db02 doesn't have the file at all. no agent, never had
+  > one, the row in the export says otherwise.
+  >
+  > **dana:** so we normalise. every box ends up with the same clean
+  > config in the same clean format: booleans that are booleans,
+  > integers that are integers, regions in lower case, and sane defaults
+  > where Silverpine simply didn't have an answer.
+  >
+  > **sam:** I'll register the file contents and then do the cleanup in
+  > the template.
+  >
+  > **dana:** you can. and then the mess is in your template, and the
+  > next template, and the one after. clean it *once*, where you catch
+  > it. ansible-core learned a new trick for exactly this.
+
+  Four sloppy fields, three boxes, one of which has nothing at all. Get
+  clean data out of it — and clean it at the point of capture, not in
+  every place you use it.
+
+explainer: |
+  **`register:` can shape the result on the way in.** You know the old form:
+  register the whole result object and dig through it later.
+  `ansible-core 2.21` added a second form — hand `register:` a *mapping* of
+  variable names to expressions, and Ansible stores those instead:
+
+  ```yaml
+  - name: Read the legacy agent config      # noqa: var-naming[non-string]
+    ansible.builtin.command: cat /etc/silverpine/agent.conf
+    changed_when: false
+    failed_when: false
+    register:
+      agent_found: _task.result.rc == 0
+      agent_raw: _task.result.stdout
+  ```
+
+  **Your linter is younger than your runtime.** `ansible-lint` doesn't know
+  about this form yet — it still assumes `register:` is a single variable
+  name and reports `var-naming[non-string]` on the mapping. The playbook is
+  correct and runs fine; the rule is simply behind the release. That's a
+  documented `# noqa` with a reason, the same discipline act 6 taught you,
+  and it's worth recognising the category: when a linter and a working
+  runtime disagree, one of them has the evidence.
+
+  `_task.result` is the implicit object holding what the task returned —
+  the same `rc`, `stdout`, `stderr` you're used to. The projections are
+  ordinary Jinja, so the cleanup can happen right there. The changelog is
+  blunt about the intent: this "can replace many usages of `set_fact`".
+
+  (On an older ansible-core, do the same work in a `set_fact` after the
+  task. The shape of the lesson — clean it once, at capture — is identical;
+  only the syntax is newer.)
+
+  **`regex_findall` pulls a field out of a blob.** Give it a pattern with one
+  capture group and it hands back a list of what that group caught:
+
+  ```jinja
+  {{ raw | regex_findall('POLL_SECONDS[^0-9]*([0-9]+)') }}   {# -> ['30'] #}
+  ```
+
+  On no match it returns an empty list, which is why the safe idiom pairs it
+  with a default *and then* takes the first element:
+
+  ```jinja
+  {{ (raw | regex_findall('POLL_SECONDS[^0-9]*([0-9]+)')
+       | default(['60'], true) | first) | int }}
+  ```
+
+  (`regex_search` does the same job, but pulling out a *group* with it means
+  passing a back-reference argument — `regex_search(pattern, '\1')` — and
+  that argument does not survive inside a `register:` projection: you get
+  `The filter plugin 'regex_search' failed: Unknown argument`. `regex_findall`
+  needs no such argument, so it works in both places. Use it here.)
+
+  Read the two defaults separately. `default(['60'], true)` — the `true` is
+  the important bit, it means "also substitute when the value is *falsy*,
+  not just when it's undefined". And `| int` at the end is not decoration:
+  `"30"` and `30` compare differently, sort differently, and one of them
+  will eventually be concatenated into a config file as `3030`.
+
+  **Booleans from human writing.** `ENABLED = Yes` and `ENABLED=no` are the
+  same field written by two different people in two different decades:
+
+  ```jinja
+  {{ 'yes' in (raw | lower) }}
+  ```
+
+  **`default()` is how you survive the missing row.** db02 has no agent
+  config. With `failed_when: false` the read is an *answer* ("there isn't
+  one") rather than an error, and every projection falls through to its
+  default. A play that crashes on the one box that's different is a play
+  you'll be hand-editing forever.
+
+  **Why at capture and not in the template?** Because there'll be a second
+  template. And a `when:` that compares the poll interval. And a report that
+  sums them. Every one of those is a place to re-implement the same
+  normalisation slightly differently — until two of them disagree and you
+  spend an afternoon finding out which. One variable, cleaned once, is a
+  single point of truth *and* a single point of repair.
+
+objectives:
+  - "`~/nimbus/act9/normalise.yml` reads `/etc/silverpine/agent.conf` from each box — and does not fail on db02, which hasn't got one"
+  - "Shape the values as you capture them: `agent_enabled` a real boolean, `agent_poll` a real integer, `agent_region` lower-cased"
+  - "Boxes with no agent config get the defaults: disabled, poll 60, region `unknown`"
+  - "Write `/etc/nimbus/agent-normalised.conf` on every box: `enabled=`, `poll_seconds=`, `region=` — consistent format everywhere, whatever the original looked like"
+  - "Re-running changes nothing"
+
+hints:
+  - "One `command: cat ...` task with `changed_when: false` AND `failed_when: false` (a missing file is an answer), then do the parsing in the `register:` mapping using `_task.result`. Look at what you're up against first: `ansible all -m command -a 'cat /etc/silverpine/agent.conf' --become`"
+  - "If the play dies on db02, your read task is still treating rc!=0 as fatal. If poll_seconds comes out as `60` on a box that clearly says 30, your regex isn't tolerating the spacing — `[^0-9]*` between the key and the number swallows spaces and the equals alike. If a value renders as `['30']` you forgot `| first`; if it renders as `30` but sorts like a word, you forgot `| int`. And if you reach for `regex_search` with a `'\\1'` back-reference you'll get `Unknown argument` — that form doesn't work inside a projection; `regex_findall` captures groups without it."
+  - |
+    The capture, exactly:
+    ```yaml
+    - name: Read the legacy agent config      # noqa: var-naming[non-string]
+      ansible.builtin.command: cat /etc/silverpine/agent.conf
+      changed_when: false
+      failed_when: false
+      register:
+        agent_enabled: "'yes' in (_task.result.stdout | lower)"
+        agent_poll: "(_task.result.stdout | regex_findall('POLL_SECONDS[^0-9]*([0-9]+)') | default(['60'], true) | first) | int"
+        agent_region: "(_task.result.stdout | regex_findall('REGION[^A-Za-z0-9]*([A-Za-z0-9-]+)') | default(['unknown'], true) | first) | lower"
+    ```
+
+checks:
+  - id: spaced-config-parsed
+    desc: "web01's spaced-out config is normalised correctly"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/agent-normalised.conf
+    patterns: ["^enabled=(True|true)$", "^poll_seconds=30$", "^region=eu-west-1$"]
+    fail: "bob: web01 says `ENABLED = Yes`, `POLL_SECONDS=  30`, `REGION = eu-WEST-1` — that should normalise to enabled true, poll_seconds 30, region eu-west-1. Spacing round the equals is the trap; make the regex tolerate it."
+  - id: unspaced-config-parsed
+    desc: "cache01's differently-mangled config is normalised the same way"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/agent-normalised.conf
+    patterns: ["^enabled=(False|false)$", "^poll_seconds=300$", "^region=us-east-2$"]
+    fail: "bob: cache01 writes the same fields with different whitespace and casing (ENABLED=no, POLL_SECONDS = 300, REGION=US-east-2). One parser has to handle both — if it only handles one, you've hardcoded a box's formatting habits."
+  - id: missing-config-defaults
+    desc: "db02 has no agent config and gets sane defaults instead of a crash"
+    type: file_contains
+    host: db02
+    path: /etc/nimbus/agent-normalised.conf
+    patterns: ["^enabled=(False|false)$", "^poll_seconds=60$", "^region=unknown$"]
+    fail: "dana: db02 has no /etc/silverpine/agent.conf, so it should land on the defaults (disabled, 60, unknown) — not crash the run and not inherit another box's values. `failed_when: false` on the read, `default(..., true)` on each projection."
+  - id: poll-is-a-number
+    desc: "poll_seconds is an integer, not a string that looks like one"
+    type: command
+    hosts: [all]
+    cmd: "grep -E '^poll_seconds=[0-9]+$' /etc/nimbus/agent-normalised.conf && ! grep -qE \"^poll_seconds=['\\\"\\\\[]\" /etc/nimbus/agent-normalised.conf"
+    expect: {rc: 0}
+    fail: "dana: poll_seconds isn't a bare number on some box — a leftover list (`['30']`) or quotes means the chain is missing `| first` or `| int`. Types matter the moment anyone compares or sums this."
+  - id: normalise-is-idempotent
+    desc: "normalising twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act9/normalise.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Reading a file to look at it is not a change — `changed_when: false` on the cat."
+
+solution: |
+  `~/nimbus/act9/normalise.yml`:
+  ```yaml
+  ---
+  - name: Normalise the Silverpine agent config
+    hosts: all
+    become: true
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Read the legacy agent config (absent is an answer)  # noqa: var-naming[non-string]
+        ansible.builtin.command: cat /etc/silverpine/agent.conf
+        changed_when: false
+        failed_when: false
+        register:
+          agent_enabled: "'yes' in (_task.result.stdout | lower)"
+          agent_poll: "(_task.result.stdout | regex_findall('POLL_SECONDS[^0-9]*([0-9]+)') | default(['60'], true) | first) | int"
+          agent_region: "(_task.result.stdout | regex_findall('REGION[^A-Za-z0-9]*([A-Za-z0-9-]+)') | default(['unknown'], true) | first) | lower"
+
+      - name: One clean config, whatever the original looked like
+        ansible.builtin.copy:
+          dest: /etc/nimbus/agent-normalised.conf
+          mode: "0644"
+          content: |
+            enabled={{ agent_enabled }}
+            poll_seconds={{ agent_poll }}
+            region={{ agent_region }}
+  ```
+
+  ```bash
+  ansible-playbook act9/normalise.yml
+  ansible all -m command -a 'cat /etc/nimbus/agent-normalised.conf' --become
+  ```
+
+  **Commentary.** Look at what the tasks *don't* contain: no `when: host ==
+  db02`, no second code path for the box that's missing the file, no
+  `set_fact` block translating between formats. Three inputs that disagree
+  about whitespace, casing, and existence produce one output format, and the
+  entire reconciliation lives in three lines you can read side by side.
+
+  That's the argument for cleaning at capture. The alternative isn't wrong
+  so much as *expensive*: raw values propagate, every consumer normalises a
+  little differently, and the bug you eventually get is two parts of your
+  automation disagreeing about whether the agent is enabled. Data that
+  enters the system dirty stays dirty in some corner of it forever.
+
+debrief: |
+  > **bob:** all three report in the same format. including the one with
+  > no agent, which says disabled instead of exploding.
+  >
+  > **carol:** and the region is lower case everywhere, which means my
+  > compliance report can group by it without a pile of special cases.
+  >
+  > **marcus:** genuinely, how did they end up with `eu-WEST-1`?
+  >
+  > **dana:** a human typed it, in 2019, into a text box with no
+  > validation. which is the entire reason the next mission exists.
+
+  What you learned: `register:` projections with `_task.result`,
+  `regex_search` with capture groups, `default(x, true)` for falsy values,
+  type coercion with `| int`, and why normalisation belongs at the point of
+  capture rather than in every consumer.
+
+autoplay:
+  files:
+    act9/normalise.yml: |
+      ---
+      - name: Normalise the Silverpine agent config
+        hosts: all
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Read the legacy agent config (absent is an answer)  # noqa: var-naming[non-string]
+            ansible.builtin.command: cat /etc/silverpine/agent.conf
+            changed_when: false
+            failed_when: false
+            register:
+              agent_enabled: "'yes' in (_task.result.stdout | lower)"
+              agent_poll: "(_task.result.stdout | regex_findall('POLL_SECONDS[^0-9]*([0-9]+)') | default(['60'], true) | first) | int"
+              agent_region: "(_task.result.stdout | regex_findall('REGION[^A-Za-z0-9]*([A-Za-z0-9-]+)') | default(['unknown'], true) | first) | lower"
+
+          - name: One clean config, whatever the original looked like
+            ansible.builtin.copy:
+              dest: /etc/nimbus/agent-normalised.conf
+              mode: "0644"
+              content: |
+                enabled={{ agent_enabled }}
+                poll_seconds={{ agent_poll }}
+                region={{ agent_region }}
+  commands:
+    - "ansible-playbook act9/normalise.yml"

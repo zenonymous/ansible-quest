@@ -14,9 +14,9 @@ ALL = missions.load_all()
 
 
 def test_mission_count_and_acts():
-    assert len(ALL) == 44
+    assert len(ALL) == 50
     acts = sorted({m.act for m in ALL})
-    assert acts == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert acts == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 
 def test_ids_match_act_and_number():
@@ -96,8 +96,8 @@ db01                       : ok=3    changed=2    unreachable=0    failed=0    s
 
 
 def test_act_fleet_growth():
-    """The story promises escalation: act1 pets -> act5/6 full fleet -> act7/8 + monitoring."""
-    fleet_by_act = {act: set() for act in range(1, 9)}
+    """Escalation: act1 pets -> act5/6 full fleet -> act7/8 + monitoring -> act9 acquisition."""
+    fleet_by_act = {act: set() for act in range(1, 10)}
     for m in ALL:
         fleet_by_act[m.act].update(m.hosts)
     assert fleet_by_act[1] == {"web01", "db01", "legacy-mail"}
@@ -105,6 +105,10 @@ def test_act_fleet_growth():
     assert fleet_by_act[6] == fleet_by_act[5]
     assert fleet_by_act[7] == fleet_by_act[6] | {"monitor01"}
     assert fleet_by_act[8] == fleet_by_act[7]   # act 8 automates the fleet it inherited
+    # act 9 acquires Silverpine: two boxes no earlier act ever touched
+    acquired = {"cache01", "db02"}
+    assert acquired <= fleet_by_act[9]
+    assert acquired & fleet_by_act[8] == set()
 
 
 def test_unknown_check_type_rejected(tmp_path):

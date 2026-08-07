@@ -1,0 +1,361 @@
+id: act9-04
+act: 9
+n: 4
+title: "The Contract"
+concept: "Role input validation: meta/argument_specs.yml as a typed, documented, self-enforcing interface that fails before task one"
+hosts: [cache01, db02]
+
+workspace_files:
+  roles/silverpine_agent/defaults/main.yml: |
+    ---
+    agent_poll: 60
+    agent_region: unknown
+    agent_mode: passive
+  roles/silverpine_agent/tasks/main.yml: |
+    ---
+    - name: Agent config home
+      ansible.builtin.file:
+        path: /etc/nimbus
+        state: directory
+        mode: "0755"
+
+    - name: Agent configuration
+      ansible.builtin.copy:
+        dest: /etc/nimbus/agent.ini
+        mode: "0644"
+        content: |
+          [agent]
+          port={{ agent_port }}
+          mode={{ agent_mode }}
+          poll_seconds={{ agent_poll }}
+          region={{ agent_region }}
+  legacy/silverpine-agent-README.txt: |
+    silverpine agent role
+    =====================
+    set agent_port. also agent_mode (passive/active/audit i think, or maybe
+    "monitor"? ask dave). agent_poll is seconds. agent_region is a string.
+
+    do not set agent_mode to anything weird, it doesn't check and the agent
+    just silently doesn't start. this cost us a customer in march.
+
+    -- dave (left 2024)
+
+briefing: |
+  > **#ops-fires** — 11:15
+  >
+  > **bob:** I deployed the Silverpine agent role to cache01 with
+  > `agent_mode: monitor`. no error. green run. agent didn't start.
+  >
+  > **dana:** because there's no such mode. the valid ones are passive,
+  > active and audit.
+  >
+  > **bob:** how would I know that?
+  >
+  > **dana:** you'd read a README in `legacy/` written by a man called
+  > Dave who left in 2024, which says — and I quote — "passive/active/audit
+  > i think, or maybe monitor? ask dave."
+  >
+  > **carol:** it also says a bad mode silently doesn't start the agent
+  > and that this cost them a customer. in March. it's in the README.
+  > *underneath* the part where it tells you to ask Dave.
+  >
+  > **priya:** so the role has a contract. it's just written in prose, in
+  > the wrong file, by someone unreachable, and unenforced.
+  >
+  > **dana:** then write it down where the machine can read it. types,
+  > allowed values, what's required, what each one MEANS. and I want a
+  > bad value to stop the run before it touches a single box — not
+  > halfway through, not silently, not in March.
+
+  A role that needs a README to use safely is a role with an undocumented
+  API. Give it a real one.
+
+explainer: |
+  **A role's variables are its API, and Ansible will happily let you ship it
+  without a signature.** `defaults/main.yml` says what a variable *is by
+  default*; it says nothing about what's required, what type it should be,
+  which values are legal, or what any of it means. So every mistake becomes
+  a runtime surprise — usually a config file rendered with the word
+  `monitor` in it and a service that shrugs.
+
+  **`meta/argument_specs.yml` is the signature.** Put it in the role and
+  ansible-core inserts a validation task ahead of everything else:
+
+  ```yaml
+  ---
+  argument_specs:
+    main:
+      short_description: Configure the Silverpine node agent
+      description: Renders /etc/nimbus/agent.ini and keeps it converged.
+      options:
+        agent_port:
+          description: TCP port the agent listens on.
+          type: int
+          required: true
+        agent_mode:
+          description: Operating mode. Anything else silently no-ops.
+          type: str
+          choices: [passive, active, audit]
+          default: passive
+  ```
+
+  `main` is the *entry point* — the name matches `tasks/main.yml`. A role
+  with `tasks/backup.yml` invoked via `tasks_from: backup` can document that
+  separately, each with its own options.
+
+  **What you get, immediately:**
+
+  - **Fail fast.** A bad value stops the play *before the first task runs*,
+    with a message naming the option. Not halfway through a rolling
+    deployment.
+  - **Types.** `type: int` means `"30"` from an `--extra-vars` string arrives
+    as `30`. Half the "why is my comparison wrong" bugs are this.
+  - **Choices.** The enum Dave kept in his head becomes enforced.
+  - **Documentation that can't drift**, because it's the same file the
+    validator reads. `ansible-doc -t role silverpine_agent` prints it.
+
+  **`description` is not optional.** Every option needs one — `ansible-doc`
+  refuses to render a role whose options lack descriptions, which is a
+  deliberate and slightly aggressive nudge: a spec that types your inputs
+  but doesn't explain them is half an interface.
+
+  **Keep defaults in two places, on purpose.** The real default still lives
+  in `defaults/main.yml` — that's what applies at runtime. The `default:` in
+  the spec documents it (and shows up in `ansible-doc`). They should agree;
+  when they don't, `defaults/main.yml` wins and your documentation is
+  lying. Some teams lint for exactly this.
+
+  **One sharp edge, and it will surprise you.** The spec validates what the
+  role *receives as its parameters*. If you pass inputs as role params —
+
+  ```yaml
+  roles:
+    - role: silverpine_agent
+      agent_mode: active        # validated: fine
+  ```
+
+  — then an `--extra-vars` on the command line still outranks that param at
+  task time. Validation happily approves `active`, and the task then renders
+  `sideways`, because `-e` beats role params in the precedence order. The
+  spec checked one value and the role used another.
+
+  Pass the values as play `vars:` (or `group_vars`) instead and they flow
+  through the same precedence as everything else, so what gets validated is
+  what gets used. It's a small change with a real consequence: a guardrail
+  that can be bypassed by the most common debugging flag on earth isn't much
+  of a guardrail.
+
+  **The deeper point.** You've spent this act making *data* trustworthy —
+  filtered, normalised, typed. A role is where that data gets consumed, and
+  it's the last place it can be checked before it becomes a config file on a
+  production box. An argument spec is a schema at the boundary, which is the
+  same instinct as validating input at the edge of any other program.
+
+objectives:
+  - "Write `~/nimbus/roles/silverpine_agent/meta/argument_specs.yml` for the acquired role"
+  - "`agent_port`: integer, **required**, no default"
+  - "`agent_mode`: string, one of `passive`/`active`/`audit`, defaulting to `passive`"
+  - "`agent_poll`: integer, default 60; `agent_region`: string, default `unknown`"
+  - "Every option — and the entry point itself — carries a human `description`, so `ansible-doc -t role silverpine_agent` renders it"
+  - "`~/nimbus/act9/agent.yml` applies the role to the estate with port 9911, mode `active`, poll 30, region `eu-west-1` — passed as play `vars:`, not as role params, so an `-e` override is validated rather than sneaking past"
+  - "A bad mode fails the run *before* any box is touched — and so does a non-numeric `agent_port`, caught by its type rather than by a template"
+
+hints:
+  - "The file is `roles/silverpine_agent/meta/argument_specs.yml`, top-level key `argument_specs:`, then the entry point `main:`, then `options:` with one block per variable. Try breaking it on purpose: `ansible-playbook act9/agent.yml -e agent_mode=sideways` should fail instantly."
+  - "If a bad value sails through, the file is misnamed or misplaced — it must be `meta/argument_specs.yml` inside the role, and the entry point must be `main`. If `ansible-doc -t role silverpine_agent` errors with 'must have a description field', an option (or the entry point) is missing its `description`. If validation fires when it shouldn't, check `required: true` isn't on an option that has a default. And if `-e agent_mode=sideways` runs green while the config file clearly says `sideways`, your values are role params: `-e` outranks them at task time but validation already approved the param, so move them to play `vars:`."
+  - |
+    The shape, exactly:
+    ```yaml
+    ---
+    argument_specs:
+      main:
+        short_description: Configure the Silverpine node agent
+        description: Renders /etc/nimbus/agent.ini and keeps it converged.
+        options:
+          agent_port:
+            description: TCP port the agent listens on.
+            type: int
+            required: true
+          agent_mode:
+            description: Operating mode; anything else silently no-ops.
+            type: str
+            choices: [passive, active, audit]
+            default: passive
+    ```
+    …plus `agent_poll` (int, default 60) and `agent_region` (str, default unknown).
+
+checks:
+  - id: good-run-configures-the-estate
+    desc: "with valid inputs the role renders the agent config"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/agent.ini
+    patterns: ["^port=9911$", "^mode=active$", "^poll_seconds=30$", "^region=eu-west-1$"]
+    fail: "bob: /etc/nimbus/agent.ini isn't right on a box — port 9911, mode active, poll 30, region eu-west-1. The contract is supposed to make valid inputs work, not just make invalid ones fail."
+  - id: bad-choice-is-rejected
+    desc: "an invalid agent_mode stops the run before anything is configured"
+    type: local_command
+    cmd: "ansible-playbook act9/agent.yml -e agent_mode=sideways"
+    timeout: 300
+    expect:
+      rc: 2
+      stdout_contains: "Validation of arguments failed"
+    fail: "dana: `-e agent_mode=sideways` should stop the run dead with a validation failure. That's the whole point — Dave's README said a bad mode silently no-ops, and silent is what cost them a customer. choices: [passive, active, audit]."
+  - id: bad-type-is-rejected
+    desc: "a non-numeric agent_port is caught by the type, not by a template"
+    type: local_command
+    cmd: "ansible-playbook act9/agent.yml -e agent_port=notaport"
+    timeout: 300
+    expect:
+      rc: 2
+      stdout_contains: "Validation of arguments failed"
+    fail: "dana: `-e agent_port=notaport` should fail argument validation, because the spec says that option is an int. Without `type: int` a string sails through and lands in the config file, where the agent gets to discover it at 3am."
+  - id: contract-is-documented
+    desc: "ansible-doc can render the role's interface"
+    type: local_command
+    cmd: "ansible-doc -t role silverpine_agent"
+    timeout: 300
+    expect:
+      rc: 0
+      stdout_contains: ["agent_port", "agent_mode"]
+    fail: "carol: `ansible-doc -t role silverpine_agent` won't render. It refuses when an option has no `description` — which is the tool telling you that a typed-but-unexplained interface is still an interface nobody can use. Describe every option and the entry point."
+  - id: choices-are-real
+    desc: "the spec actually enumerates the three legal modes"
+    type: local_command
+    cmd: "ansible-doc -t role silverpine_agent 2>/dev/null | grep -A20 agent_mode | grep -qE 'passive.*active.*audit|audit'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: the rendered docs don't show the allowed modes. `choices: [passive, active, audit]` is the line that turns Dave's guesswork into something the machine enforces and the next person can read."
+  - id: agent-is-idempotent
+    desc: "applying the role twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act9/agent.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The validation task itself never reports changed; if something does, it's the config render — check nothing in the content varies between runs."
+
+solution: |
+  `~/nimbus/roles/silverpine_agent/meta/argument_specs.yml`:
+  ```yaml
+  ---
+  argument_specs:
+    main:
+      short_description: Configure the Silverpine node agent
+      description: Renders /etc/nimbus/agent.ini and keeps it converged.
+      options:
+        agent_port:
+          description: TCP port the agent listens on.
+          type: int
+          required: true
+        agent_mode:
+          description: Operating mode; anything outside the list silently no-ops.
+          type: str
+          choices: [passive, active, audit]
+          default: passive
+        agent_poll:
+          description: Seconds between agent polls.
+          type: int
+          default: 60
+        agent_region:
+          description: Billing region recorded in the agent config.
+          type: str
+          default: unknown
+  ```
+
+  `~/nimbus/act9/agent.yml`:
+  ```yaml
+  ---
+  - name: Configure the acquired agents
+    hosts: all
+    become: true
+    vars:
+      agent_port: 9911
+      agent_mode: active
+      agent_poll: 30
+      agent_region: eu-west-1
+    roles:
+      - silverpine_agent
+  ```
+
+  ```bash
+  ansible-playbook act9/agent.yml
+  ansible-playbook act9/agent.yml -e agent_mode=sideways   # stops before task one
+  ansible-doc -t role silverpine_agent                      # the contract, rendered
+  ```
+
+  **Commentary.** Run the failing case and read where it stops: *before* the
+  first task, on every host at once. That's the property worth having. A
+  role that validates late fails on box seventeen of forty, leaving you with
+  a half-configured fleet and a decision to make at 4pm on a Friday. A role
+  that validates at the boundary fails on box zero, costs nothing, and tells
+  you which option was wrong.
+
+  The `description` requirement is the part people grumble about and the
+  part that ages best. Dave's knowledge existed — he knew the three modes.
+  It just lived in his head, then in a text file, then nowhere. The spec is
+  the same knowledge stored somewhere it gets *executed*, which is the only
+  kind of documentation that can't quietly become false.
+
+debrief: |
+  > **bob:** I tried `monitor` again. it stopped instantly and told me the
+  > three real options. that's… I mean that's just how it should have
+  > always been.
+  >
+  > **carol:** `ansible-doc -t role silverpine_agent`. four options, types,
+  > defaults, descriptions. I'm attaching that output to the acquisition
+  > paperwork as the system documentation, because it *is* the system
+  > documentation and it can't go stale.
+  >
+  > **priya:** Dave's README?
+  >
+  > **dana:** I'm leaving it in `legacy/` as a warning.
+  >
+  > **marcus:** who WAS dave?
+  >
+  > **carol:** nobody knows. nobody has ever known. Gerald's postcard
+  > didn't mention him either.
+
+  What you learned: `meta/argument_specs.yml` as a role's enforced
+  interface — types, `choices`, `required`, per-option `description` —
+  validation that fires before the first task, and `ansible-doc -t role` as
+  documentation that cannot drift from the code.
+
+autoplay:
+  files:
+    roles/silverpine_agent/meta/argument_specs.yml: |
+      ---
+      argument_specs:
+        main:
+          short_description: Configure the Silverpine node agent
+          description: Renders /etc/nimbus/agent.ini and keeps it converged.
+          options:
+            agent_port:
+              description: TCP port the agent listens on.
+              type: int
+              required: true
+            agent_mode:
+              description: Operating mode; anything outside the list silently no-ops.
+              type: str
+              choices: [passive, active, audit]
+              default: passive
+            agent_poll:
+              description: Seconds between agent polls.
+              type: int
+              default: 60
+            agent_region:
+              description: Billing region recorded in the agent config.
+              type: str
+              default: unknown
+    act9/agent.yml: |
+      ---
+      - name: Configure the acquired agents
+        hosts: all
+        become: true
+        vars:
+          agent_port: 9911
+          agent_mode: active
+          agent_poll: 30
+          agent_region: eu-west-1
+        roles:
+          - silverpine_agent
+  commands:
+    - "ansible-playbook act9/agent.yml"
