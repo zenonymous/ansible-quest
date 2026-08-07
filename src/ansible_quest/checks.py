@@ -51,10 +51,14 @@ def _local_env() -> dict:
 
 
 def _local_run(cmd: str, workspace: Path, timeout: int = 120) -> subprocess.CompletedProcess:
+    # stdin is closed on purpose. Without it the child inherits the learner's
+    # terminal, and anything that asks a question — a playbook left with
+    # `debugger: on_failed`, a vault prompt, an ssh host-key confirmation —
+    # blocks `quest check` forever instead of failing with something readable.
     return subprocess.run(
         cmd, shell=True, cwd=workspace, env=_local_env(),
         capture_output=True, text=True, timeout=timeout,
-        encoding="utf-8", errors="replace",
+        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
     )
 
 
