@@ -1,0 +1,275 @@
+id: act10-02
+act: 10
+n: 2
+title: "It Said It Was Fine"
+concept: "Where --check lies: skipped commands, check_mode: false on read-only probes, and --diff for seeing content before it lands"
+hosts: [web01, cache01]
+
+workspace_files:
+  legacy/silverpine-ops/audit.yml: |
+    ---
+    - name: Silverpine account audit
+      hosts: all
+      become: true
+      tasks:
+        - name: Audit home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: How many accounts are on this box?
+          ansible.builtin.shell: set -o pipefail && getent passwd | wc -l
+          args:
+            executable: /bin/bash
+          register: accounts
+          changed_when: false
+
+        - name: Write the audit record
+          ansible.builtin.copy:
+            dest: /etc/nimbus/audit.txt
+            mode: "0644"
+            content: |
+              host={{ inventory_hostname }}
+              accounts={{ accounts.stdout | trim }}
+
+briefing: |
+  > **#ops-fires** — 10:50
+  >
+  > **carol:** I need the account audit run against the Silverpine boxes
+  > before Friday. Dave's repo has one. I ran it in check mode first,
+  > like a responsible adult, and it exploded.
+  >
+  > **bob:** exploded how?
+  >
+  > **carol:** `'dict object' has no attribute 'stdout'`. In check mode. It
+  > runs fine for real. So the *dry run* is broken and the *real run*
+  > works, which is precisely backwards from every kind of broken I know
+  > how to think about.
+  >
+  > **dana:** that's not backwards, that's check mode being honest about
+  > what it is. it doesn't simulate your playbook. it runs your playbook
+  > with every module told "don't actually do it" — and a module that
+  > can't tell whether it would have changed anything just… doesn't run.
+  >
+  > **carol:** so my dry run is a different program.
+  >
+  > **dana:** slightly, yes. and if you don't know exactly where it
+  > differs, then `--check` passing means nothing and `--check` failing
+  > means nothing. we're going to make it mean something.
+
+  A dry run you can't trust is worse than no dry run, because you'll act
+  on it. Make check mode tell the truth about this playbook.
+
+explainer: |
+  **`--check` is not a simulation.** Ansible runs the play for real —
+  connects, gathers facts, evaluates every `when:` — but passes each module
+  a flag meaning "report what you *would* do, change nothing". Well-behaved
+  modules (`copy`, `file`, `template`, `user`, `service`) honour it and
+  report `changed` accurately.
+
+  **`command` and `shell` can't.** Ansible has no idea whether
+  `getent passwd | wc -l` is a harmless read or `rm -rf /`, so in check
+  mode it refuses to run them at all and marks them **skipped**. That's the
+  safe default, and it's the source of the failure Carol hit:
+
+  ```
+  TASK [How many accounts are on this box?]
+  skipping: [web01]
+
+  TASK [Write the audit record]
+  fatal: [web01]: 'dict object' has no attribute 'stdout'
+  ```
+
+  The register variable *exists* — it's `{"changed": false, "skipped": true}`
+  — it just has no `stdout`, because nothing ran.
+
+  **`check_mode: false` opts a task back in.** Use it on tasks you know are
+  read-only:
+
+  ```yaml
+  - name: How many accounts are on this box?
+    ansible.builtin.shell: set -o pipefail && getent passwd | wc -l
+    args:
+      executable: /bin/bash
+    register: accounts
+    changed_when: false
+    check_mode: false      # reading is safe, even in a dry run
+  ```
+
+  Now the probe runs in both modes, the variable is populated in both modes,
+  and the dry run reaches the same tasks the real run does. Note the pairing:
+  `changed_when: false` says "this never changes anything" and
+  `check_mode: false` says "so it's safe to do even when we're pretending".
+  A task that deserves one usually deserves the other, and a task that
+  deserves neither should never get `check_mode: false` — that's how you get
+  a dry run that modifies production.
+
+  **`--diff` is the other half.** `--check` tells you *that* something would
+  change; `--diff` shows you *what*:
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/audit.yml --check --diff
+  ```
+
+  For `copy` and `template` you get a unified diff of the file contents
+  before they land. Together the two flags are the closest thing Ansible has
+  to a pull-request review of your infrastructure — which is exactly how
+  serious shops use them.
+
+  **What check mode still can't promise.** A task depending on state an
+  earlier task *would have* created will misbehave, because that earlier
+  change never happened: create a directory and write into it, and the write
+  may report a failure in check mode that would never occur for real. That's
+  inherent, not a bug in your playbook. Know it, expect it, and don't chase
+  it.
+
+objectives:
+  - "`ansible-playbook legacy/silverpine-ops/audit.yml --check` exits 0 and reaches every task"
+  - "Fix it by making the read-only probe run in check mode — not by removing the probe or hard-coding the number"
+  - "The real run writes `/etc/nimbus/audit.txt` with `host=` and `accounts=` — the box's actual account count"
+  - "The probe must still report no change, in both modes"
+  - "Re-running changes nothing"
+
+hints:
+  - "Run it both ways and compare which tasks execute: `ansible-playbook legacy/silverpine-ops/audit.yml --check` against the plain run. The task that says `skipping:` in one and `ok:` in the other is your culprit — and it's skipped because Ansible can't know whether a shell command is safe."
+  - "The fix is one line on the probe task: `check_mode: false`, meaning 'run this even in a dry run, because reading is safe'. Keep `changed_when: false` next to it. Don't reach for `ignore_errors` on the task that fails — that makes the dry run pass while still being blind, which is worse than the failure."
+  - |
+    The probe, repaired:
+    ```yaml
+    - name: How many accounts are on this box?
+      ansible.builtin.shell: set -o pipefail && getent passwd | wc -l
+      args:
+        executable: /bin/bash
+      register: accounts
+      changed_when: false
+      check_mode: false
+    ```
+    And see the content before it lands: `ansible-playbook ... --check --diff`.
+
+checks:
+  - id: dry-run-is-honest
+    desc: "the audit playbook survives a dry run"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/audit.yml --check"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "carol: `--check` still fails. In a dry run Ansible refuses to execute shell/command tasks, so the registered variable has no stdout by the time the next task templates it. One line on the probe fixes it."
+  - id: dry-run-reaches-every-task
+    desc: "no task is skipped in the dry run"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/audit.yml --check 2>&1 | grep -c 'skipping:' || true"
+    timeout: 300
+    expect: {rc: 0, stdout_regex: "^0$"}
+    fail: "dana: the dry run still skips a task, so it isn't exercising the same path as the real run. That's the whole problem with trusting a --check that quietly does less."
+  - id: audit-counts-this-box
+    desc: "the real run records the box's actual account count"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /etc/nimbus/audit.txt
+    pairs:
+      - {shell: "getent passwd | wc -l", template: "accounts={out}"}
+    fail: "carol: /etc/nimbus/audit.txt doesn't match the number of accounts actually on that box. If the count is identical everywhere or looks hardcoded, the probe isn't the thing producing it."
+  - id: probe-still-claims-nothing
+    desc: "the probe reports no change in a real run"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/audit.yml 2>&1 | grep -E '^(web01|cache01)\\s+:'"
+    timeout: 300
+    expect: {rc: 0, stdout_not_regex: "changed=[1-9]"}
+    fail: "dana: a converged box reports changed on the audit. Counting accounts changes nothing — `changed_when: false` belongs next to `check_mode: false`, and a probe that claims to change things will eventually trigger a handler."
+  - id: audit-is-idempotent
+    desc: "running the audit twice changes nothing"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/audit.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Same accounts, same file — if it churns, the content isn't stable (a stray newline from the probe is the classic; `| trim` it)."
+
+solution: |
+  One line, on the probe in `legacy/silverpine-ops/audit.yml`:
+  ```yaml
+  - name: How many accounts are on this box?
+    ansible.builtin.shell: set -o pipefail && getent passwd | wc -l
+    args:
+      executable: /bin/bash
+    register: accounts
+    changed_when: false
+    check_mode: false
+  ```
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/audit.yml --check          # now exits 0
+  ansible-playbook legacy/silverpine-ops/audit.yml --check --diff   # and shows the file
+  ansible-playbook legacy/silverpine-ops/audit.yml
+  ```
+
+  **Commentary.** The instinct when a dry run fails is to fix the dry run —
+  `ignore_errors`, a `default('')`, a `when: not ansible_check_mode` guard on
+  the task that blew up. All three make `--check` pass. None make it *mean*
+  anything: you'd have a green dry run that never evaluated the code the
+  real run will execute.
+
+  `check_mode: false` goes the other way. It makes the dry run do *more* —
+  the read that was being skipped — so that both modes follow the same path
+  and the only difference left is the writes. That's the property you
+  actually want from `--check`: same decisions, no consequences.
+
+  And it's worth noticing which tasks may have it. "Read-only" is a promise
+  *you* are making to Ansible, and it will be believed. Put `check_mode:
+  false` on something that writes and your dry runs start changing
+  production — a failure mode with an unusually long fuse, because everyone
+  trusts a dry run.
+
+debrief: |
+  > **carol:** dry run's green, and `--diff` showed me the file contents
+  > before anything touched a box. I ran that in front of Meridian's
+  > reviewer this morning. she asked if we could do that for every change.
+  >
+  > **dana:** we can. that's the point of it.
+  >
+  > **bob:** so how many accounts are on those boxes?
+  >
+  > **carol:** the same as ours, which is the first boring answer this
+  > acquisition has produced.
+  >
+  > **sam:** next one's easy though, right? the report just prints the
+  > wrong number. how hard can a wrong number be?
+  >
+  > **dana:** …sam.
+
+  What you learned: what `--check` really does, why `command`/`shell` are
+  skipped in it, `check_mode: false` as the opt-in for read-only probes (and
+  the danger of using it anywhere else), `--diff` for seeing content before
+  it lands, and check mode's inherent blind spot around state an earlier task
+  would have created.
+
+autoplay:
+  files:
+    legacy/silverpine-ops/audit.yml: |
+      ---
+      - name: Silverpine account audit
+        hosts: all
+        become: true
+        tasks:
+          - name: Audit home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: How many accounts are on this box?
+            ansible.builtin.shell: set -o pipefail && getent passwd | wc -l
+            args:
+              executable: /bin/bash
+            register: accounts
+            changed_when: false
+            check_mode: false
+
+          - name: Write the audit record
+            ansible.builtin.copy:
+              dest: /etc/nimbus/audit.txt
+              mode: "0644"
+              content: |
+                host={{ inventory_hostname }}
+                accounts={{ accounts.stdout | trim }}
+  commands:
+    - "ansible-playbook legacy/silverpine-ops/audit.yml"

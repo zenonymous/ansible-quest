@@ -1,0 +1,253 @@
+id: act10-01
+act: 10
+n: 1
+title: "Read the Error"
+concept: "An Ansible failure is a document: Origin file:line:column, the source excerpt, the caused-by chain, and -vvv for what the module actually received"
+hosts: [web01, cache01]
+
+workspace_files:
+  legacy/silverpine-ops/README.txt: |
+    dave's ops repo. recovered from the laptop in the asset crate.
+
+    everything in here worked on dave's machine in 2023. it does not work
+    now. some of it never worked; there are commits with the message "fix"
+    seventeen days in a row.
+
+    -- bob, who found it
+  legacy/silverpine-ops/inventory-report.yml: |
+    ---
+    - name: Silverpine box inventory report
+      hosts: all
+      become: true
+      vars:
+        box:
+          name: "{{ inventory_hostname }}"
+          family: "{{ ansible_facts.os_familly }}"
+      tasks:
+        - name: Report home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: Write the box report
+          ansible.builtin.copy:
+            dest: /etc/nimbus/box-report.txt
+            mode: "0644"
+            content: |
+              name={{ box.name }}
+              family={{ box.family }}
+              kernel={{ box.kernel }}
+
+briefing: |
+  > **#ops-fires** — 09:30
+  >
+  > **bob:** there was a laptop in the Silverpine asset crate. it has an ops
+  > repo on it. Dave's ops repo.
+  >
+  > **carol:** the Dave who documented an enum in a text file and then
+  > resigned.
+  >
+  > **bob:** that Dave. seventeen consecutive commits called "fix". I've put
+  > it in `legacy/silverpine-ops/` and I would like to formally not be the
+  > person who fixes it.
+  >
+  > **dana:** new hire — this is the last thing this company is going to
+  > teach you and it's the one you'll use every single day. not writing
+  > automation. *repairing* it, at speed, when you didn't write it and the
+  > person who did is unreachable.
+  >
+  > **sam:** I usually just… try things? until it works?
+  >
+  > **dana:** I know. everyone does. and Ansible has spent the last few
+  > releases making that unnecessary — the error tells you the file, the
+  > line, the column, and what it was doing when it broke. today you're
+  > going to actually read one.
+
+  Start with the report playbook. It fails. The failure is not a mystery;
+  it's a document, and it names its own cause.
+
+explainer: |
+  **Modern Ansible errors carry their own provenance.** Since core 2.19,
+  variables and templates are *tagged* with where they came from, so a
+  failure tells you the origin rather than making you guess:
+
+  ```
+  fatal: [web01]: FAILED! => {"msg": "...has no attribute 'kernel'"}
+
+  Origin: /home/you/nimbus/legacy/silverpine-ops/inventory-report.yml:22:9
+
+  20            content: |
+  21              name={{ box.name }}
+  22              kernel={{ box.kernel }}
+                  ^ column 9
+  ```
+
+  File, line, column, and the source with a caret under the exact
+  expression. That is the answer to "where do I even start", and it's newer
+  than most people's habits — plenty of engineers still scroll past it.
+
+  **Read the failure from the bottom up.** Ansible prints a `<<< caused by
+  >>>` chain: the top is the symptom, the bottom is the cause. Start at the
+  bottom. A template that "has no attribute" almost never means the
+  attribute is missing where you're looking — it means the *dict* you built
+  earlier didn't have the key you thought it did.
+
+  **The two error shapes you'll meet constantly:**
+
+  - **`'x' is undefined`** — the name doesn't exist at all. Typo, wrong
+    scope, or a fact that wasn't gathered.
+  - **`'dict object' has no attribute 'y'`** — the name exists, the key
+    doesn't. Look at how the dict was *built*, not where it's used.
+
+  **`-vvv` shows you what the module actually got.** When the error is about
+  behaviour rather than templating, verbosity prints the resolved arguments:
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/inventory-report.yml -vvv
+  ```
+
+  Somewhere in that noise is a line showing the module and every argument
+  *after* templating. Nine times out of ten the bug is visible there: an
+  empty string where you expected a path, `"None"` as text, a number that's
+  secretly a string. (`-vvvv` adds connection debugging — that's mission 4's
+  business, and it's a lot of output for a templating problem.)
+
+  **A discipline worth stealing.** Fix one thing, run again. A failing
+  playbook often has several faults, and the first error hides the rest;
+  batching your guesses means you can't tell which change helped. The loop
+  is: read the origin, fix that, re-run, read the next one.
+
+  Two faults are waiting in this playbook. The second only appears once the
+  first is gone.
+
+objectives:
+  - "Make `legacy/silverpine-ops/inventory-report.yml` run clean against the fleet"
+  - "Fix it where it's broken — in the `vars:` block that builds `box` — not by deleting the lines that reference the missing values"
+  - "`/etc/nimbus/box-report.txt` on every box must carry `name=`, `family=` and `kernel=`"
+  - "`family` is the OS family from facts (`Debian`), `kernel` is that box's actual running kernel"
+  - "Re-running changes nothing"
+
+hints:
+  - "Run it and read the `Origin:` line — it names the file, line and column of the expression that failed. Then look at where `box` is *built*, not where it's used. Fix one fault, re-run, read the next."
+  - "Fault one is a misspelling in the vars block; the error says `os_familly` is undefined because that's not a fact — `ansible-doc -t module setup` or `ansible web01 -m setup | grep os_family` shows the real name. Fault two is a key the report references that the dict never defines at all: `box.kernel`. Both fixes are in the same six lines."
+  - |
+    The repaired vars block:
+    ```yaml
+    vars:
+      box:
+        name: "{{ inventory_hostname }}"
+        family: "{{ ansible_facts.os_family }}"
+        kernel: "{{ ansible_facts.kernel }}"
+    ```
+
+checks:
+  - id: report-exists-everywhere
+    desc: "the report playbook now runs clean on the whole fleet"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/inventory-report.yml"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: the report playbook still exits non-zero. Read the `Origin:` block — it points at the exact line and column. Fix that one thing and run it again; there's more than one fault and they queue up."
+  - id: family-from-facts
+    desc: "the report carries the real OS family"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/box-report.txt
+    patterns: ["^name=(web01|cache01)$", "^family=Debian$"]
+    fail: "bob: box-report.txt should say `family=Debian`, taken from facts. If it's blank or literally 'os_familly', the typo is still in the vars block — that fact does not exist and never did."
+  - id: kernel-is-this-boxs-kernel
+    desc: "the kernel line matches what that box is actually running"
+    type: dynamic_file_contains
+    hosts: [all]
+    path: /etc/nimbus/box-report.txt
+    pairs:
+      - {shell: "uname -r", template: "kernel={out}"}
+    fail: "dana: the kernel line doesn't match the box's real kernel. `box.kernel` was referenced but never defined — add it to the vars block from `ansible_facts.kernel` rather than deleting the line from the report."
+  - id: report-is-idempotent
+    desc: "running the repaired playbook twice changes nothing"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/inventory-report.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The same facts render the same file — if it churns, something in the content isn't stable between runs."
+
+solution: |
+  The `vars:` block in `legacy/silverpine-ops/inventory-report.yml`, repaired:
+  ```yaml
+    vars:
+      box:
+        name: "{{ inventory_hostname }}"
+        family: "{{ ansible_facts.os_family }}"
+        kernel: "{{ ansible_facts.kernel }}"
+  ```
+
+  Two faults, both in six lines:
+
+  1. `ansible_facts.os_familly` — a misspelling, so the fact is undefined.
+  2. `box.kernel` — referenced by the report, never defined by the dict.
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/inventory-report.yml      # read the Origin block
+  ansible web01 -m setup | grep -E 'os_family|"kernel"'            # what the facts are really called
+  ansible-playbook legacy/silverpine-ops/inventory-report.yml -vvv # what the module actually received
+  ```
+
+  **Commentary.** Notice where each error pointed and where each fix went.
+  The `Origin:` line named line 22 — the *report* — but both repairs
+  happened in the `vars:` block fifteen lines earlier. That gap is the
+  single most useful thing to internalise about debugging templated systems:
+  the error surfaces where a value is *used*, and lives where the value is
+  *built*.
+
+  The tempting fix — deleting the `kernel=` line because it's the one
+  throwing — would have produced a green run and a report missing the field
+  somebody wanted. Green is not the goal. A playbook that succeeds by doing
+  less than it was asked is a bug that has learned to hide.
+
+debrief: |
+  > **sam:** it told me the line. it drew a little arrow at the column. it
+  > has been doing that this whole time and I have been scrolling past it
+  > to the red text at the bottom.
+  >
+  > **dana:** everyone does. it's a habit from a decade of stack traces
+  > that genuinely were useless.
+  >
+  > **bob:** two faults in six lines. how many more are in this repo?
+  >
+  > **dana:** we'll find out together. tomorrow's is worse, because
+  > tomorrow's passes.
+
+  What you learned: reading `Origin: file:line:column` and the source
+  excerpt, working a `<<< caused by >>>` chain from the bottom, telling
+  *undefined* from *has no attribute*, using `-vvv` to see resolved module
+  arguments, and fixing where a value is built rather than where it breaks.
+
+autoplay:
+  files:
+    legacy/silverpine-ops/inventory-report.yml: |
+      ---
+      - name: Silverpine box inventory report
+        hosts: all
+        become: true
+        vars:
+          box:
+            name: "{{ inventory_hostname }}"
+            family: "{{ ansible_facts.os_family }}"
+            kernel: "{{ ansible_facts.kernel }}"
+        tasks:
+          - name: Report home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Write the box report
+            ansible.builtin.copy:
+              dest: /etc/nimbus/box-report.txt
+              mode: "0644"
+              content: |
+                name={{ box.name }}
+                family={{ box.family }}
+                kernel={{ box.kernel }}
+  commands:
+    - "ansible-playbook legacy/silverpine-ops/inventory-report.yml"

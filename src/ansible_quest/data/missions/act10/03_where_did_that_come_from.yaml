@@ -1,0 +1,237 @@
+id: act10-03
+act: 10
+n: 3
+title: "Where Did That Value Come From?"
+concept: "Variable archaeology: which group_vars a playbook can actually see, and using ansible-inventory --host instead of guessing"
+hosts: [web01, cache01]
+
+workspace_files:
+  group_vars/cache.yml: |
+    ---
+    # Silverpine contract: cache boxes keep 7 days. -- dave
+    sp_retention: 7
+  legacy/silverpine-ops/retention.yml: |
+    ---
+    - name: Apply Silverpine retention policy
+      hosts: all
+      become: true
+      tasks:
+        - name: Config home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: Retention policy for this box
+          ansible.builtin.copy:
+            dest: /etc/nimbus/retention.conf
+            mode: "0644"
+            content: |
+              host={{ inventory_hostname }}
+              retention={{ sp_retention | default(999) }}
+
+briefing: |
+  > **#ops-fires** — 13:05
+  >
+  > **carol:** cache01's retention says nine hundred and ninety nine days.
+  >
+  > **bob:** that's the default. the contract says seven.
+  >
+  > **carol:** I know what the contract says. I also know Dave's repo has a
+  > file, right there, `group_vars/cache.yml`, containing the number seven,
+  > which is not being used by anything.
+  >
+  > **sam:** maybe the group is wrong? is cache01 in the cache group?
+  >
+  > **bob:** it is. I checked. the group's right, the file's right, the
+  > value's right, and the number is still 999.
+  >
+  > **dana:** then stop reading the files and ask the inventory. every
+  > variable in Ansible comes from somewhere specific, and there's a
+  > command that will tell you exactly what a host resolved and from where.
+  > guessing at precedence is the single biggest time sink in this
+  > tool, and it's completely unnecessary.
+
+  Everything looks right. The value is still wrong. Stop reading YAML and
+  start interrogating the thing that actually decides.
+
+explainer: |
+  **Ansible looks for `group_vars/` in exactly two places**, and neither of
+  them is "the top of your repo, obviously":
+
+  1. **Next to the inventory** — for us, `inventory/` is a *directory*
+     (act 5 made it one, so it could hold the dynamic script and the
+     constructed config). So `inventory/group_vars/` is loaded.
+  2. **Next to the playbook** — for a playbook at `legacy/silverpine-ops/`,
+     that means `legacy/silverpine-ops/group_vars/`.
+
+  A `group_vars/` at the repo root is adjacent to root-level playbooks like
+  `site.yml`, which is why it works there and has worked all campaign. It is
+  adjacent to *nothing* when the playbook lives three directories down. The
+  file is real, the YAML is valid, the group exists — and it's never read.
+  No error, no warning, just a default quietly winning.
+
+  **`ansible-inventory --host` ends the argument.** It prints exactly what a
+  host resolves from the inventory, with nothing else in play:
+
+  ```bash
+  ansible-inventory --host cache01
+  ansible-inventory --graph              # which groups exist, who's in them
+  ```
+
+  If your variable isn't in that output, no playbook is going to find it
+  there either. That single command replaces an afternoon of moving files
+  around hopefully.
+
+  **The rest of the forensics kit:**
+
+  ```bash
+  ansible cache01 -m debug -a var=sp_retention     # what the host sees at run time
+  ansible cache01 -m debug -a var=group_names      # which groups it's actually in
+  ansible-config dump --only-changed               # which settings are not default
+  ansible-playbook … -e sp_retention=7             # extra vars beat everything
+  ```
+
+  `ansible-config dump --only-changed` is the underrated one. Half of "it
+  works on my machine" is an `ansible.cfg` or an `ANSIBLE_*` environment
+  variable that one person has and nobody else does; that command prints the
+  short list of things that aren't stock.
+
+  **Precedence, the practical version.** The full list has twenty-two
+  entries and you should not memorise it. Three facts cover almost every
+  real case:
+
+  - `--extra-vars` (`-e`) beats **everything**. It's the debugging hammer
+    and the production footgun.
+  - **host_vars beat group_vars**; a child group beats its parent; `all` is
+    the weakest.
+  - **`default()` in a template is the floor.** If a default is winning,
+    your variable didn't arrive — that's a *plumbing* problem, not a
+    precedence problem, and it's the case you're looking at right now.
+
+  When a value is wrong, first ask *"is it arriving at all?"* Only if it is
+  should you start reasoning about who outranks whom.
+
+objectives:
+  - "Make cache01 render `retention=7` from `legacy/silverpine-ops/retention.yml` — the contract value, not the fallback"
+  - "Fix it by putting the group data where a playbook in a subdirectory can see it, not by editing the playbook or hardcoding the number"
+  - "`ansible-inventory --host cache01` must show `sp_retention` — if the inventory can't see it, nothing can"
+  - "web01 isn't a cache box and must keep rendering the 999 default"
+  - "Leave a note behind at the old location so the next person doesn't re-add it there"
+  - "Re-running changes nothing"
+
+hints:
+  - "Ask the inventory instead of reading files: `ansible-inventory --host cache01` and `ansible cache01 -m debug -a var=sp_retention`. If the variable isn't in the first one's output, the file isn't in a directory Ansible searches for this playbook."
+  - "group_vars is loaded from beside the *inventory* and beside the *playbook*. Our inventory is the `inventory/` directory, and this playbook lives in `legacy/silverpine-ops/` — so a `group_vars/` at the repo root is adjacent to neither and is silently ignored. Note this is the same rule that bit the repo back in act 5 when `inventory` became a directory."
+  - |
+    Move the data next to the inventory — `inventory/group_vars/cache.yml`:
+    ```yaml
+    ---
+    # Silverpine contract: cache boxes keep 7 days.
+    sp_retention: 7
+    ```
+    Then confirm before you re-run: `ansible-inventory --host cache01`.
+
+checks:
+  - id: contract-value-reaches-the-box
+    desc: "cache01 renders its contracted 7 days"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/retention.conf
+    patterns: ["^retention=7$"]
+    fail: "carol: cache01 still isn't on 7 days. The file with the right number exists — it's just somewhere this playbook can't see. Ask `ansible-inventory --host cache01` what the host actually resolves."
+  - id: inventory-can-see-it
+    desc: "the inventory itself resolves sp_retention for cache01"
+    type: local_command
+    cmd: "ansible-inventory --host cache01 | python3 -c \"import json,sys; d=json.load(sys.stdin); assert d.get('sp_retention') == 7, d.get('sp_retention'); print('resolved')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "resolved"}
+    fail: "dana: `ansible-inventory --host cache01` doesn't show sp_retention=7. That command is the ground truth — if the value isn't there it isn't inventory data, and a playbook in a subdirectory will never find it. (Hardcoding it into the play would pass the other check and fail this one, which is the point.)"
+  - id: non-cache-box-unaffected
+    desc: "web01 isn't a cache box and still gets the default"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/retention.conf
+    patterns: ["^retention=999$"]
+    fail: "dana: web01 picked up the cache retention. It isn't in the cache group, so it should still land on the 999 default — if it didn't, the value was put somewhere too broad (all.yml) rather than on the group that bought it."
+  - id: old-location-flagged
+    desc: "the abandoned repo-root file no longer looks authoritative"
+    type: local_command
+    cmd: "test ! -s group_vars/cache.yml || ! grep -qE '^\\s*sp_retention:\\s*7' group_vars/cache.yml"
+    expect: {rc: 0}
+    fail: "bob: `group_vars/cache.yml` at the repo root still contains a live-looking sp_retention: 7 that nothing reads. That file cost us an afternoon — empty it or leave a comment saying where the value went, so the next person doesn't 'fix' it by editing the copy that does nothing."
+  - id: retention-is-idempotent
+    desc: "applying the policy twice changes nothing"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/retention.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Same variable, same render — if it churns, something other than the retention value is moving in that file."
+
+solution: |
+  Move the group data beside the inventory. `~/nimbus/inventory/group_vars/cache.yml`:
+  ```yaml
+  ---
+  # Silverpine contract: cache boxes keep 7 days.
+  sp_retention: 7
+  ```
+
+  …and leave a signpost at the old path so nobody re-adds it there:
+  ```yaml
+  # Moved to inventory/group_vars/cache.yml — a group_vars/ at the repo root
+  # is only read by playbooks at the repo root, and this one lives in
+  # legacy/silverpine-ops/.
+  ```
+
+  ```bash
+  ansible-inventory --host cache01           # sp_retention now appears
+  ansible cache01 -m debug -a var=group_names
+  ansible-playbook legacy/silverpine-ops/retention.yml
+  ```
+
+  **Commentary.** Nothing here was *broken*. The group existed, the file
+  parsed, the value was correct, the playbook was correct. The only thing
+  wrong was a directory — and Ansible's response to variable data it doesn't
+  find is to say nothing at all and let your `default()` win. Silence is the
+  worst possible failure mode for a configuration system, and it's the one
+  you get most often.
+
+  Which is why the habit matters more than the fix. `ansible-inventory
+  --host` answers "did it arrive?" in under a second, and that question
+  cleanly separates the two kinds of variable bug: *plumbing* (it never
+  arrived — wrong directory, wrong group, typo'd filename) and *precedence*
+  (it arrived and something outranked it). People burn hours reasoning about
+  the second while looking at the first.
+
+debrief: |
+  > **bob:** one directory. one. I read that file eleven times.
+  >
+  > **dana:** and the twelfth read wouldn't have helped either, because
+  > the file was never the problem. that's the lesson — when the code
+  > looks right, stop reading the code and interrogate the runtime.
+  >
+  > **carol:** cache01: seven days. contract honoured. I've put
+  > `ansible-inventory --host` in the runbook under "before you panic".
+  >
+  > **sam:** what if the value's right and the box still can't be
+  > configured?
+  >
+  > **marcus:** then it's the network, and you'll want me.
+
+  What you learned: where `group_vars/` is actually searched from (beside
+  the inventory, beside the playbook — nowhere else), `ansible-inventory
+  --host` and `--graph` as ground truth, `ansible-config dump
+  --only-changed`, and separating *plumbing* bugs from *precedence* bugs
+  before reasoning about either.
+
+autoplay:
+  files:
+    inventory/group_vars/cache.yml: |
+      ---
+      # Silverpine contract: cache boxes keep 7 days.
+      sp_retention: 7
+    group_vars/cache.yml: |
+      # Moved to inventory/group_vars/cache.yml — a group_vars/ at the repo root
+      # is only read by playbooks at the repo root, and the Silverpine playbooks
+      # live in legacy/silverpine-ops/.
+  commands:
+    - "ansible-playbook legacy/silverpine-ops/retention.yml"

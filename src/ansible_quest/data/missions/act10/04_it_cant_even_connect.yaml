@@ -1,0 +1,272 @@
+id: act10-04
+act: 10
+n: 4
+title: "It Can't Even Connect"
+concept: "Connection forensics: UNREACHABLE versus FAILED, -vvvv, and the three connection variables that break a fleet three different ways"
+hosts: [web01, cache01, db02]
+
+workspace_files:
+  legacy/silverpine-ops/inventory.ini: |
+    ; Dave's inventory. Ports were "fixed" in 2023 and never verified.
+    [silverpine]
+    web01   ansible_host=127.0.0.1 ansible_port=2299
+    cache01 ansible_host=127.0.0.1 ansible_port=2221 ansible_user=svc-silverpine
+    db02    ansible_host=127.0.0.1 ansible_port=2212 ansible_python_interpreter=/usr/bin/python2
+
+    [silverpine:vars]
+    ansible_user=deploy
+    ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+  legacy/silverpine-ops/connectivity.yml: |
+    ---
+    - name: Prove we can manage these boxes
+      hosts: silverpine
+      become: true
+      tasks:
+        - name: Config home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: Managed marker
+          ansible.builtin.copy:
+            dest: /etc/nimbus/managed-by-nimbus.txt
+            mode: "0644"
+            content: |
+              host={{ inventory_hostname }}
+              managed=yes
+
+briefing: |
+  > **#ops-fires** — 15:20
+  >
+  > **marcus:** three boxes, three different failures, one inventory file.
+  > it's almost artistic.
+  >
+  > **marcus:** web01 says UNREACHABLE, connection refused. cache01 says
+  > UNREACHABLE, permission denied publickey. db02 connects *fine* and then
+  > every single task fails.
+  >
+  > **sam:** so db02 is a different problem?
+  >
+  > **marcus:** db02 is a completely different problem, and telling it
+  > apart from the other two is the whole skill. two of those are the
+  > network refusing to let us in. one of them is us getting in and then
+  > failing to run anything, which is not a connection problem at all
+  > even though it looks like one at 3am.
+  >
+  > **dana:** UNREACHABLE and FAILED are different words on purpose. one
+  > means Ansible never got there. the other means it got there and your
+  > task is wrong. read which one you got before you touch anything.
+  >
+  > **carol:** and nobody "fixes" this by deleting hosts from the
+  > inventory. we own three boxes. I will be counting.
+
+  Three hosts, three failures, one file. Tell them apart before you fix
+  them.
+
+explainer: |
+  **UNREACHABLE and FAILED mean different things.** Ansible reports them
+  separately in the recap, and the distinction is the fastest triage you
+  have:
+
+  ```
+  web01 : ok=0 changed=0 unreachable=1 failed=0     ← never got there
+  db02  : ok=1 changed=0 unreachable=0 failed=1     ← got there, task broke
+  ```
+
+  **`unreachable`** is the transport: DNS, port, host key, credentials.
+  Nothing of yours ran. **`failed`** means the connection worked, a module
+  was shipped and executed, and *it* returned an error. Fixing the second
+  by fiddling with SSH settings is a classic way to lose an evening.
+
+  **`-vvvv` prints the actual SSH command.** Not a summary — the literal
+  `ssh -o ... -o Port=2299 deploy@127.0.0.1` invocation. Read it and compare
+  it against what you believe: nine times out of ten a connection bug is
+  visible right there as a wrong port, a wrong user, or an identity file
+  that doesn't exist.
+
+  ```bash
+  ansible silverpine -i legacy/silverpine-ops/inventory.ini -m ping -vvvv
+  ```
+
+  **The three connection variables and how each one breaks:**
+
+  | wrong | symptom |
+  |---|---|
+  | `ansible_port` | UNREACHABLE — *Connection refused* (nothing is listening) |
+  | `ansible_user` / key | UNREACHABLE — *Permission denied (publickey)* |
+  | `ansible_python_interpreter` | **FAILED** — connects fine, then every module dies |
+
+  That third row is the one people misdiagnose. Ansible modules are Python
+  programs shipped to the target and run there, so a wrong interpreter path
+  means a perfect SSH session followed by universal task failure. Left
+  unset, Ansible *discovers* a sensible interpreter (that's the
+  `discovered_interpreter_python` note you've seen all campaign) — and
+  discovery is almost always smarter than a hardcoded path someone wrote in
+  2023 when the box still had python2.
+
+  **Start with `ping`, not with your playbook.** `-m ping` is the smallest
+  possible round trip: connect, ship a module, run it, come back. It
+  separates transport from logic in one command, and it exercises the
+  interpreter too — a box that pings is a box whose Python works.
+
+  ```bash
+  ansible silverpine -i … -m ping          # transport + interpreter
+  ansible silverpine -i … --list-hosts     # who does this pattern even match?
+  ```
+
+  **`--list-hosts` before you debug the wrong thing.** More than one person
+  has debugged a connection to a host their pattern never selected. If the
+  count is wrong, the inventory is wrong, and no amount of SSH flags will
+  help.
+
+objectives:
+  - "Repair `legacy/silverpine-ops/inventory.ini` so all three Silverpine boxes are manageable"
+  - "Diagnose each failure from its symptom first — one refused connection, one rejected credential, one working connection with broken modules"
+  - "`ansible silverpine -i legacy/silverpine-ops/inventory.ini -m ping` comes back green for all three"
+  - "`ansible-playbook -i legacy/silverpine-ops/inventory.ini legacy/silverpine-ops/connectivity.yml` converges and drops the managed marker on each box"
+  - "All three hosts must still be in the file — removing a host is not a fix"
+  - "Re-running changes nothing"
+
+hints:
+  - "Triage from the recap words before touching anything: `unreachable=1` means Ansible never got in, `failed=1` means it got in and the task broke. Then `ansible silverpine -i legacy/silverpine-ops/inventory.ini -m ping -vvvv` and read the literal ssh command it prints. `quest env` lists every box's real port."
+  - "web01's port isn't the one `quest env` reports. cache01 has a per-host `ansible_user` overriding the group's `deploy` — and that account doesn't exist. db02 connects perfectly and then fails everything, which is never SSH: it has a hardcoded `ansible_python_interpreter` pointing at a python that isn't installed. Deleting that setting is the fix; Ansible's own discovery is better than a path from 2023."
+  - |
+    The repaired host lines:
+    ```ini
+    [silverpine]
+    web01   ansible_host=127.0.0.1 ansible_port=2201
+    cache01 ansible_host=127.0.0.1 ansible_port=2221
+    db02    ansible_host=127.0.0.1 ansible_port=2212
+    ```
+    The group `[silverpine:vars]` block already sets the right user and key for everyone.
+
+checks:
+  - id: all-three-answer
+    desc: "every Silverpine box answers a ping through Dave's inventory"
+    type: ansible_ping
+    inventory: "legacy/silverpine-ops/inventory.ini"
+    pattern: silverpine
+    fail: "marcus: at least one box still won't ping through that inventory. Read the failure word — UNREACHABLE is the transport (port, user, key), FAILED is the interpreter. Run with -vvvv and compare the ssh command it prints against what you expect."
+  - id: inventory-still-has-three
+    desc: "all three hosts are still in the file"
+    type: local_command
+    cmd: "ansible-inventory -i legacy/silverpine-ops/inventory.ini --list"
+    timeout: 300
+    expect:
+      rc: 0
+      stdout_contains: ["web01", "cache01", "db02"]
+    fail: "carol: a host has gone missing from the inventory. We own three boxes; an inventory that pings green because it forgot one is worse than the broken one, because now nobody is watching it."
+  - id: playbook-converges-through-it
+    desc: "a real playbook runs to completion through the repaired inventory"
+    type: local_command
+    cmd: "ansible-playbook -i legacy/silverpine-ops/inventory.ini legacy/silverpine-ops/connectivity.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "dana: the connectivity playbook still doesn't complete. A green ping proves transport and interpreter; if the play still fails, read whether the recap says unreachable or failed and treat them differently."
+  - id: marker-on-every-box
+    desc: "each box carries the managed marker naming itself"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/managed-by-nimbus.txt
+    patterns: ["^host=(web01|cache01|db02)$", "^managed=yes$"]
+    fail: "marcus: a box has no managed marker, so the playbook never successfully ran there. That's real state on the box, not a green line in a recap."
+  - id: no-hardcoded-interpreter
+    desc: "the dead python2 path is gone, not papered over"
+    type: local_command
+    cmd: "! grep -q 'python2' legacy/silverpine-ops/inventory.ini"
+    expect: {rc: 0}
+    fail: "dana: the inventory still names python2 somewhere. Interpreter discovery picks the right python on each box; a hardcoded path is a bug waiting for the next distro upgrade, and it's exactly what broke db02."
+  - id: connectivity-is-idempotent
+    desc: "the connectivity playbook re-runs clean"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/connectivity.yml"
+    inventory: "legacy/silverpine-ops/inventory.ini"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run through Dave's inventory. The marker file is the same every time; if it churns, something in its content is moving."
+
+solution: |
+  `~/nimbus/legacy/silverpine-ops/inventory.ini`, repaired:
+  ```ini
+  [silverpine]
+  web01   ansible_host=127.0.0.1 ansible_port=2201
+  cache01 ansible_host=127.0.0.1 ansible_port=2221
+  db02    ansible_host=127.0.0.1 ansible_port=2212
+
+  [silverpine:vars]
+  ansible_user=deploy
+  ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+  ```
+
+  Three faults, three different diagnoses:
+
+  1. **web01** — `ansible_port=2299`, nothing listening. *Connection refused*,
+     UNREACHABLE. Fixed to 2201.
+  2. **cache01** — a per-host `ansible_user=svc-silverpine` shadowing the
+     group's `deploy`. *Permission denied (publickey)*, UNREACHABLE. Deleted.
+  3. **db02** — `ansible_python_interpreter=/usr/bin/python2`. Connects
+     perfectly, then every module FAILS. Deleted; discovery handles it.
+
+  ```bash
+  ansible silverpine -i legacy/silverpine-ops/inventory.ini -m ping -vvvv
+  ansible-playbook -i legacy/silverpine-ops/inventory.ini legacy/silverpine-ops/connectivity.yml
+  ```
+
+  **Commentary.** The three faults are worth holding side by side, because
+  they produce three sensations and only two of them are honest. A refused
+  port and a rejected key both say UNREACHABLE, and both are true: Ansible
+  didn't get in. The interpreter fault is the liar — SSH succeeds, the
+  session is perfect, and then everything fails, which *feels* like a
+  connection problem and isn't one. That's why the recap distinguishes
+  `unreachable` from `failed` and why reading which word you got is the
+  first thing to do, before any flag.
+
+  The deletions are the interesting fixes. Two of these bugs were *extra
+  configuration* — a user override and an interpreter path, both written
+  deliberately by someone solving a real problem in 2023, both now wrong.
+  Connection variables are a place where the correct value is very often
+  *no value at all*: the group default is right, discovery is right, and
+  every hardcoded exception is a small bet that the world will stop
+  changing.
+
+debrief: |
+  > **marcus:** three greens. and the fix for two of them was deleting a
+  > thing, which I want engraved somewhere.
+  >
+  > **dana:** "the correct value is often no value." put it on the wall
+  > next to Priya's whiteboard.
+  >
+  > **carol:** and all three boxes are still in the file. I checked. I
+  > said I would.
+  >
+  > **bob:** so that's the repo working?
+  >
+  > **dana:** that's four playbooks working. there's a migration script in
+  > there that fails on task nine of eleven, and re-running the first
+  > eight takes six minutes each time.
+  >
+  > **sam:** …so we just wait six minutes each time?
+  >
+  > **dana:** absolutely not.
+
+  What you learned: reading `unreachable` versus `failed` as your first
+  triage, `-vvvv` to see the real SSH command, the three connection
+  variables and their distinct symptoms, why interpreter faults masquerade
+  as connection faults, `--list-hosts` before debugging the wrong host, and
+  that deleting stale configuration is a legitimate fix.
+
+autoplay:
+  files:
+    legacy/silverpine-ops/inventory.ini: |
+      ; Dave's inventory, repaired: ports verified against `quest env`, the
+      ; per-host user override removed, interpreter discovery left to Ansible.
+      [silverpine]
+      web01   ansible_host=127.0.0.1 ansible_port=2201
+      cache01 ansible_host=127.0.0.1 ansible_port=2221
+      db02    ansible_host=127.0.0.1 ansible_port=2212
+
+      [silverpine:vars]
+      ansible_user=deploy
+      ansible_ssh_private_key_file=~/.ansible-quest/keys/id_ed25519
+  commands:
+    - "ansible-playbook -i legacy/silverpine-ops/inventory.ini legacy/silverpine-ops/connectivity.yml"

@@ -1,0 +1,335 @@
+id: act10-06
+act: 10
+n: 6
+title: "Make It Converge"
+concept: "Capstone: six faults of six different species in one playbook, and an entry point that must pass a dry run, a re-run and the linter"
+hosts: [web01, cache01, db02]
+
+workspace_files:
+  legacy/silverpine-ops/handover.yml: |
+    ---
+    - name: Silverpine handover record
+      hosts: all
+      become: true
+      tasks:
+        - name: Config home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: What architecture is this box?
+          ansible.builtin.command: uname -m
+          register: arch
+          changed_when: false
+          check_mode: false
+
+        - name: Count the managed config files
+          ansible.builtin.shell: ls -1 /etc/nimbus | wc -l
+          register: confcount
+
+        - name: Write the handover record
+          ansible.builtin.copy:
+            dest: /etc/nimbus/handover.txt
+            content: |
+              host={{ inventory_hostname }}
+              distribution={{ ansible_facts.distributionn }}
+              arch={{ arch.stdout | trim }}
+              managed_files={{ confcount.stdout | trim }}
+              retention={{ sp_retention }}
+  legacy/silverpine-ops/site.yml: |
+    ---
+    - name: Box inventory
+      ansible.builtin.import_playbook: inventory-report.yml
+
+    - name: Account audit
+      ansible.builtin.import_playbook: audit.yml
+
+    - name: Retention policy
+      ansible.builtin.import_playbook: retention.yml
+
+    - name: Data migration
+      ansible.builtin.import_playbook: migrate.yml
+
+    - name: Handover record
+      ansible.builtin.import_playbook: handover.yml
+
+briefing: |
+  > **#ops-fires** — friday, 14:00
+  >
+  > **dana:** last one. Dave's repo has an entry point — `site.yml` — that
+  > runs the lot. It has never run to completion. There's one more
+  > playbook in there you haven't touched, and it is a museum: six
+  > faults, and every single one is a species you've already met this
+  > week — though only four of them will ever crash.
+  >
+  > **carol:** and the bar is not "it ran once on your machine". It has to
+  > survive a dry run, because that's what I put in front of reviewers. It
+  > has to survive a second run without reporting changes, because
+  > otherwise it can't be scheduled. And it has to survive the linter,
+  > because we are not inheriting somebody's habits along with their
+  > servers.
+  >
+  > **sam:** six faults in one file.
+  >
+  > **dana:** one per lesson. read the error, fix the thing it names, run
+  > again. you already know how to do this — that's the point of the
+  > exercise. an hour ago you'd have called it a nightmare.
+  >
+  > **priya:** and when it's green, Silverpine is genuinely ours. Not
+  > "acquired". Managed.
+
+  Everything Dave left behind, one command, four gates. No new
+  techniques — just the ones you learned, applied without help.
+
+explainer: |
+  **Nothing new here. That's the exercise.** Every fault in `handover.yml`
+  belongs to a species you diagnosed this week, and the fastest way through
+  is the loop you've been building: run it, read the `Origin:` block, fix
+  exactly what it names, run again. Resist the urge to fix three things at
+  once — with six faults stacked up, batching means you can't tell which
+  change helped. Only four of them crash; the other two need a gate to
+  surface at all.
+
+  **The three gates, and why each exists:**
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/site.yml            # it works
+  ansible-playbook legacy/silverpine-ops/site.yml --check    # it can be previewed
+  ansible-playbook legacy/silverpine-ops/site.yml            # …twice: changed=0
+  ansible-lint legacy/silverpine-ops/site.yml                # it meets the standard
+  ```
+
+  A playbook that only passes the first is a playbook you can run once,
+  personally, while watching. Passing all four is what makes it something a
+  team can schedule, review and hand over — which is the difference between
+  automation and a script you happen to own.
+
+  **A checklist of the species, in the order they tend to surface:**
+
+  | symptom | species | mission |
+  |---|---|---|
+  | `'dict object' has no attribute …` at a template | a name that was never built | 1 |
+  | works for real, dies under `--check` | a probe skipped in check mode | 2 |
+  | a value is right on one host, defaulted on another | the variable never arrived | 3 |
+  | `unreachable` vs `failed` | transport vs interpreter | 4 |
+  | second run reports `changed` | a command that never claimed otherwise | 5 |
+  | nothing at all — until you lint it | permissions nobody chose; a pipe that hides failure | 6 |
+
+  **The linter finds a class no runtime ever will.** Not "does this work"
+  but "is this correct in ways today's run didn't happen to expose". Two
+  examples are sitting in this file. A `copy:` with no `mode:` gets whatever
+  the umask decides — a security finding, not a failure. And a shell
+  pipeline reports the exit status of its *last* command only, so
+  `something | wc -l` succeeds cheerfully when `something` dies:
+
+  ```yaml
+  ansible.builtin.shell: set -o pipefail && ls -1 /etc/nimbus | wc -l
+  args:
+    executable: /bin/bash
+  ```
+
+  `pipefail` makes the pipeline fail when any stage does, and it needs
+  bash explicitly because `/bin/sh` on Debian is dash, which has no such
+  option. That's a real bug the playbook has been carrying silently.
+  `ansible-lint` on the entry point lints everything it imports, so one
+  command covers the repo.
+
+  **One honest note about `changed=0`.** A command that runs every time is
+  not necessarily *wrong* — but Ansible can't know that, so it reports
+  `changed`, and a playbook that always reports changes can never be used
+  for drift detection. Either tell it the truth with `changed_when: false`,
+  or make the task conditional. Both are fine; silence is not.
+
+objectives:
+  - "`ansible-playbook legacy/silverpine-ops/site.yml` runs to completion across the fleet"
+  - "All six faults in `handover.yml` are fixed where they live, not worked around by deleting the lines that reference them"
+  - "`/etc/nimbus/handover.txt` on every box carries `distribution`, `arch`, `managed_files` and `retention` — with `retention` showing 7 on cache01 and the 999 default elsewhere"
+  - "The dry run passes: `--check` exits 0 with nothing skipped for want of a probe"
+  - "A second run reports `changed=0`"
+  - "`ansible-lint legacy/silverpine-ops/site.yml` is silent — it lints every imported playbook too"
+
+hints:
+  - "One at a time, from the top. Run it, read the `Origin:` block, fix the single thing it names, run again. Then run `--check`, then run it twice, then lint it; each gate surfaces a different fault, and the last two won't show up in a normal run at all."
+  - "Where they hide: one is a misspelt fact in the record; one is a probe that gets skipped in a dry run and leaves its register empty; one is a variable that only exists on cache boxes and needs a floor; one is a `shell` task with nothing telling Ansible it changes nothing; and two only the linter will mention — a `copy` with no `mode:`, and a pipeline that reports success even when its first command fails."
+  - |
+    The six, named:
+    1. `ansible_facts.distributionn` → `ansible_facts.distribution`
+    2. the `ls -1 /etc/nimbus | wc -l` probe needs `check_mode: false`
+    3. `{{ sp_retention }}` → `{{ sp_retention | default(999) }}` (only cache boxes have it)
+    4. that same probe needs `changed_when: false`
+    5. the record's `copy:` needs `mode: "0644"`
+    6. that probe's pipeline needs `set -o pipefail &&` plus `args: {executable: /bin/bash}`
+
+checks:
+  - id: whole-repo-runs
+    desc: "Dave's entry point finally runs to completion"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/site.yml"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "dana: site.yml still doesn't complete. Read the Origin block, fix the one thing it names, run it again. Five faults means five iterations, not one heroic guess."
+  - id: handover-record-complete
+    desc: "the handover record carries all four fields on every box"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/handover.txt
+    patterns: ["^host=(web01|cache01|db02)$", "^distribution=Debian$", "^arch=\\S+$", "^managed_files=[0-9]+$"]
+    fail: "carol: a box's handover record is missing a field or carrying an empty one. `distribution` comes from facts (mind the spelling), `arch` and `managed_files` from the two probes — an empty value means the probe didn't run."
+  - id: retention-still-per-group
+    desc: "cache01 keeps its contracted 7 days; the others fall back"
+    type: command
+    hosts: [all]
+    cmd: "if [ \"$(hostname)\" = cache01 ]; then grep -q '^retention=7$' /etc/nimbus/handover.txt; else grep -q '^retention=999$' /etc/nimbus/handover.txt; fi"
+    expect: {rc: 0}
+    fail: "dana: retention is wrong somewhere. cache01 has sp_retention from its group; web01 and db02 have nothing, so they need a default rather than a crash. Don't fix it by putting the value in all.yml — that would silently give every box the cache contract."
+  - id: dry-run-passes
+    desc: "the whole repo survives a dry run"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/site.yml --check"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: `--check` still fails, so I can't preview this for a reviewer. A probe is being skipped in check mode and something downstream templates its empty result."
+  - id: lint-silent
+    desc: "the linter has nothing to say about the inherited repo"
+    type: local_command
+    cmd: "ansible-lint legacy/silverpine-ops/site.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint still has findings. It lints every imported playbook, and it catches a class the runtime never will — a file written with no explicit mode gets whatever the umask decides. We are not inheriting Dave's habits along with his servers."
+  - id: earlier-repairs-still-hold
+    desc: "the playbooks repaired earlier this week still do their jobs"
+    type: command
+    hosts: [all]
+    cmd: "test -s /etc/nimbus/box-report.txt && test -s /etc/nimbus/audit.txt && test -s /etc/nimbus/retention.conf && test -s /etc/nimbus/migration.txt"
+    expect: {rc: 0}
+    fail: "bob: one of this week's repaired playbooks isn't producing its artifact any more. site.yml imports all of them — if an earlier fix regressed, the entry point is where you'd find out."
+  - id: whole-repo-idempotent
+    desc: "the entry point re-runs at changed=0"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/site.yml"
+    timeout: 900
+    fail: "dana: the second run still reports changes, so this can never be scheduled or used for drift detection. Find the task that claims to change something every time — a shell probe with nothing telling Ansible otherwise is the usual answer."
+
+solution: |
+  Six one-line repairs in `legacy/silverpine-ops/handover.yml`:
+
+  ```yaml
+        - name: Count the managed config files
+          ansible.builtin.shell: set -o pipefail && ls -1 /etc/nimbus | wc -l   # (6) the linter's find
+          args:
+            executable: /bin/bash
+          register: confcount
+          changed_when: false        # (4) counting changes nothing
+          check_mode: false          # (2) and it's safe in a dry run
+
+        - name: Write the handover record
+          ansible.builtin.copy:
+            dest: /etc/nimbus/handover.txt
+            mode: "0644"             # (5) explicit permissions
+            content: |
+              host={{ inventory_hostname }}
+              distribution={{ ansible_facts.distribution }}      # (1) spelling
+              arch={{ arch.stdout | trim }}
+              managed_files={{ confcount.stdout | trim }}
+              retention={{ sp_retention | default(999) }}        # (3) not every box has one
+  ```
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/site.yml
+  ansible-playbook legacy/silverpine-ops/site.yml --check
+  ansible-playbook legacy/silverpine-ops/site.yml           # changed=0
+  ansible-lint legacy/silverpine-ops/site.yml
+  ```
+
+  **Commentary.** Look at what the four gates each caught. The plain run
+  found two faults — a typo and a missing variable — because those crash.
+  `--check` found a third that a hundred successful runs never would. The
+  second run found a fourth, which was never an error at all, just a lie
+  about change. And the linter found a fifth that isn't a bug in any
+  runtime sense; it's a file with permissions nobody chose.
+
+  Four gates, four *different classes* of wrong, and only the first is what
+  most people mean by "does it work". That's the argument for all four, and
+  it's the argument for this whole act: the failures that cost you a
+  weekend are rarely the ones that announce themselves. They're the run
+  that passed while doing less than you asked, the dry run that was blind,
+  the job that couldn't be scheduled because it always claimed to change
+  something, and the file that was world-readable for eight months.
+
+  Dave wasn't careless. Every one of these was a reasonable line of YAML on
+  the day it was written. They rotted because nothing was checking — and
+  now something is.
+
+debrief: |
+  > **#ops-fires** — friday, 17:45
+  >
+  > **sam:** green. all four gates. and I found the last two before the
+  > tools told me, because I knew what to look for.
+  >
+  > **dana:** that's the whole act, right there. an hour into Monday you
+  > were trying things until they worked.
+  >
+  > **carol:** dry run for reviewers, clean re-run for the scheduler, lint
+  > clean for the standard. Silverpine's repo now meets a bar Silverpine
+  > never had. I've told Meridian the acquired estate is under the same
+  > controls as everything else, and for once that sentence needed no
+  > footnotes.
+  >
+  > **bob:** what do we do with Dave's laptop?
+  >
+  > **priya:** keep the repo. bin the laptop. and somebody write down what
+  > we learned, because in two years we'll buy another company and it'll
+  > have its own Dave.
+  >
+  > **marcus:** every company has a Dave. some companies have several.
+  >
+  > **dana:** some companies ARE a Dave.
+
+  What you learned, applied without help: five species of fault and the
+  signal that reveals each one, the discipline of one fix per run, and the
+  four gates — it runs, it previews, it re-runs clean, it lints — that
+  separate a script you own from automation a team can inherit.
+
+  **Act 10 complete. The repo is ours now.** 🔍
+
+autoplay:
+  files:
+    legacy/silverpine-ops/handover.yml: |
+      ---
+      - name: Silverpine handover record
+        hosts: all
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: What architecture is this box?
+            ansible.builtin.command: uname -m
+            register: arch
+            changed_when: false
+            check_mode: false
+
+          - name: Count the managed config files
+            ansible.builtin.shell: set -o pipefail && ls -1 /etc/nimbus | wc -l
+            args:
+              executable: /bin/bash
+            register: confcount
+            changed_when: false
+            check_mode: false
+
+          - name: Write the handover record
+            ansible.builtin.copy:
+              dest: /etc/nimbus/handover.txt
+              mode: "0644"
+              content: |
+                host={{ inventory_hostname }}
+                distribution={{ ansible_facts.distribution }}
+                arch={{ arch.stdout | trim }}
+                managed_files={{ confcount.stdout | trim }}
+                retention={{ sp_retention | default(999) }}
+  commands:
+    - "ansible-playbook legacy/silverpine-ops/site.yml"

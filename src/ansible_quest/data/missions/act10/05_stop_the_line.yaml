@@ -1,0 +1,335 @@
+id: act10-05
+act: 10
+n: 5
+title: "Stop the Line"
+concept: "Not re-running everything: --start-at-task, --limit and tags as scalpels, plus the interactive debugger and why it must never be committed"
+hosts: [web01, cache01]
+
+workspace_files:
+  legacy/silverpine-ops/migrate.yml: |
+    ---
+    - name: Silverpine data migration
+      hosts: all
+      become: true
+      tasks:
+        - name: Config home
+          ansible.builtin.file:
+            path: /etc/nimbus
+            state: directory
+            mode: "0755"
+
+        - name: Pre-flight pause (stands in for the real six minutes)
+          ansible.builtin.command: sleep 2
+          changed_when: false
+
+        - name: Stage the migration manifest
+          ansible.builtin.copy:
+            dest: /etc/nimbus/migration-manifest.ini
+            mode: "0644"
+            content: |
+              batch_size=250
+              source=silverpine
+
+        - name: Read the manifest back
+          ansible.builtin.slurp:
+            src: /etc/nimbus/migration-manifest.ini
+          register: manifest_raw
+
+        - name: Work out the batch size
+          ansible.builtin.set_fact:
+            migration_batch: "{{ (manifest_raw.content | b64decode | regex_findall('batch_size=([0-9]+)') | first) | int }}"
+
+        - name: Write the migration record
+          ansible.builtin.copy:
+            dest: /etc/nimbus/migration.txt
+            mode: "0644"
+            content: |
+              host={{ inventory_hostname }}
+              batch={{ migration.batch }}
+
+        - name: Migration marker
+          ansible.builtin.copy:
+            dest: /etc/nimbus/migration-done.txt
+            mode: "0644"
+            content: |
+              migration=complete
+
+briefing: |
+  > **#ops-fires** — 16:40
+  >
+  > **sam:** the migration playbook fails on the second-to-last task. so I
+  > fix something, run it again, and wait through the pre-flight pause and
+  > the staging and the manifest read to find out I was wrong. that's six
+  > minutes a guess.
+  >
+  > **bob:** how many guesses so far?
+  >
+  > **sam:** …eleven.
+  >
+  > **dana:** so an hour of waiting to test eleven one-line changes. stop.
+  > you don't have to re-run a playbook from the top to test the end of
+  > it, and you don't have to run it against two boxes to debug one.
+  >
+  > **dana:** and when you genuinely can't work out what a task is
+  > receiving — Ansible has a debugger. an actual interactive one. it
+  > drops you into the failed task, lets you print the variables it can
+  > see, patch the arguments in place, and retry the task without
+  > re-running anything.
+  >
+  > **carol:** and then you take it out again before you commit.
+  >
+  > **dana:** and then you take it out again before you commit.
+
+  The bug is one word. The lesson is that you should never have waited six
+  minutes to find it.
+
+explainer: |
+  **`--start-at-task` begins where you point it.**
+
+  ```bash
+  ansible-playbook legacy/silverpine-ops/migrate.yml --start-at-task="Migration marker"
+  ```
+
+  Everything before that task is skipped entirely. It matches on the task
+  *name*, exactly, which is one more reason every task in this campaign has
+  had a real name. Two caveats worth knowing before it embarrasses you:
+  it only reaches tasks that are statically visible (a dynamic
+  `include_tasks` hides its contents until it runs), and **skipped tasks
+  don't set their variables** — so starting after a `set_fact` means that
+  fact simply doesn't exist. That trade is the whole point: you're choosing
+  speed and accepting a partial world.
+
+  **`--limit` narrows the hosts.** Debugging one box while nineteen others
+  wait is a waste of everyone's time, including yours:
+
+  ```bash
+  ansible-playbook … --limit cache01
+  ansible-playbook … --limit 'silverpine:!web01'
+  ```
+
+  **`--tags` / `--skip-tags` narrow by purpose** — you tagged tasks back in
+  act 2, and this is the payoff: `--tags migrate` to run one slice, or
+  `--skip-tags slow` to duck the pre-flight while iterating.
+
+  **`--step` asks before each task.** `(N)o/(y)es/(c)ontinue` per task, which
+  is slow, interactive, and occasionally exactly right when you want to stop
+  the world just before the dangerous one.
+
+  **The debugger.** Set `debugger: on_failed` on a play, a block or a task,
+  and a failure drops you into a prompt instead of ending the run:
+
+  ```yaml
+  - name: Silverpine data migration
+    hosts: all
+    debugger: on_failed
+  ```
+
+  ```
+  [cache01] TASK: Write the migration record (debug)> p task.args
+  {'dest': '/etc/nimbus/migration.txt', 'content': '...'}
+  [cache01] TASK: Write the migration record (debug)> p task_vars['migration_batch']
+  250
+  ```
+
+  The commands worth remembering: `p task.args` (what the module is actually
+  being handed), `p task_vars['x']` (any variable in scope), `task.args['x']
+  = 'y'` (patch it in place), `redo` (re-run the task with your patch),
+  `continue`, and `quit`. Being able to test a fix *inside the failure*,
+  without re-running anything, is the fastest debugging loop Ansible has.
+
+  **It must not survive into the repo.** A committed `debugger: on_failed`
+  turns every future failure into a process waiting for a human who isn't
+  there — your nightly run, your CI job, your `quest check` all hang instead
+  of failing. (When there's no terminal at all it exits immediately with
+  *"User interrupted execution"*, which is survivable but still not what
+  anyone wanted from a scheduled run.) Use it, then delete it. It is
+  scaffolding, not code.
+
+objectives:
+  - "Fix `legacy/silverpine-ops/migrate.yml` so it converges — the fault is one wrong name in the record task"
+  - "Find it without re-running the whole play each time: `--limit` one box, `--start-at-task` past the slow parts"
+  - "`/etc/nimbus/migration.txt` must carry `host=` and `batch=250`, the value read from the manifest on that box"
+  - "`--start-at-task=\"Migration marker\"` must run the marker task and nothing before it"
+  - "No `debugger:` line survives in the committed playbook"
+  - "Re-running changes nothing"
+
+hints:
+  - "Iterate cheaply: `ansible-playbook legacy/silverpine-ops/migrate.yml --limit cache01` while you work, and read the error's Origin line — the failing task references a name that no task in this play ever creates. Compare it against the `set_fact` five lines above."
+  - "The `set_fact` defines `migration_batch`; the record task asks for `migration.batch`, which is a *different* thing — a key called `batch` inside a dict called `migration`, and no such dict exists. To watch it happen live, add `debugger: on_failed` to the play, run it, and try `p task_vars['migration_batch']` at the prompt. Then take the debugger line out."
+  - |
+    The record task, repaired:
+    ```yaml
+    - name: Write the migration record
+      ansible.builtin.copy:
+        dest: /etc/nimbus/migration.txt
+        mode: "0644"
+        content: |
+          host={{ inventory_hostname }}
+          batch={{ migration_batch }}
+    ```
+
+checks:
+  - id: migration-converges
+    desc: "the migration playbook runs clean"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/migrate.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "sam: it still fails on the record task. The name it asks for and the name the set_fact creates are not the same name — read them side by side rather than guessing again."
+  - id: record-has-the-manifest-value
+    desc: "the record carries the batch size read from the box's own manifest"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/migration.txt
+    patterns: ["^host=(web01|cache01)$", "^batch=250$"]
+    fail: "dana: /etc/nimbus/migration.txt should carry the host and batch=250. If batch is empty or reads like a template, the record is still referencing something that doesn't exist; if you hardcoded 250, the manifest read above it is now decoration."
+  - id: marker-written
+    desc: "the play reaches its final task"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/migration-done.txt
+    patterns: ["^migration=complete$"]
+    fail: "sam: the marker never got written, so the play is still dying before the end. Fix the task that fails; everything after it is unreachable until you do."
+  - id: start-at-task-works
+    desc: "--start-at-task runs the marker and skips everything before it"
+    type: local_command
+    cmd: "ansible-playbook legacy/silverpine-ops/migrate.yml --start-at-task='Migration marker'"
+    timeout: 300
+    expect:
+      rc: 0
+      stdout_not_regex: "Stage the migration manifest"
+    fail: "dana: starting at the marker should skip the staging tasks entirely — that's how you stop paying the pre-flight cost on every attempt. If it errors that no matching task was found, the name must match exactly, including case."
+  - id: no-debugger-committed
+    desc: "no debugger scaffolding was left in the playbook"
+    type: local_command
+    cmd: "! grep -q 'debugger:' legacy/silverpine-ops/migrate.yml"
+    expect: {rc: 0}
+    fail: "carol: there's a `debugger:` line still in the playbook. That's a breakpoint committed to production — the next unattended failure waits for a human instead of failing. Use it, then remove it."
+  - id: migration-is-idempotent
+    desc: "the repaired migration re-runs clean"
+    type: playbook_idempotent
+    playbook: "legacy/silverpine-ops/migrate.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The manifest and the record render identically each time; a `command` without `changed_when: false` is the usual offender — the pre-flight pause is one."
+
+solution: |
+  One word, in the record task of `legacy/silverpine-ops/migrate.yml`:
+  ```yaml
+        - name: Write the migration record
+          ansible.builtin.copy:
+            dest: /etc/nimbus/migration.txt
+            mode: "0644"
+            content: |
+              host={{ inventory_hostname }}
+              batch={{ migration_batch }}      # was: migration.batch
+  ```
+
+  How to find it without paying six minutes a guess:
+  ```bash
+  ansible-playbook legacy/silverpine-ops/migrate.yml --limit cache01        # one box
+  ansible-playbook … --start-at-task="Write the migration record" -l cache01  # skip the slow start
+  ansible-playbook … --list-tasks                                           # exact task names
+  ```
+
+  And to watch the failure from the inside, temporarily:
+  ```yaml
+  - name: Silverpine data migration
+    hosts: all
+    debugger: on_failed
+  ```
+  ```
+  (debug)> p task_vars['migration_batch']     # 250 — it exists
+  (debug)> p task.args                        # the content asking for migration.batch
+  (debug)> quit
+  ```
+
+  **Commentary.** `migration_batch` versus `migration.batch` is a single
+  character, and it is genuinely hard to see by re-reading — your eye
+  supplies the name you meant. That's why the debugger earns its place: at
+  the prompt you ask the runtime what exists instead of asking yourself what
+  you wrote, and `p task_vars['migration_batch']` returning `250` while the
+  task fails is an unambiguous answer.
+
+  The deeper habit is the one Sam was missing. Eleven guesses at six minutes
+  is an hour spent *waiting*, and waiting is where debugging discipline goes
+  to die — after the fourth cycle you start changing two things at once. The
+  flags exist so the loop stays under ten seconds: one host, start near the
+  failure, run, read, repeat. Fast loops make careful debugging possible;
+  slow ones make guessing inevitable.
+
+debrief: |
+  > **sam:** ten seconds a cycle. I found it in three.
+  >
+  > **bob:** what was it?
+  >
+  > **sam:** an underscore. it wanted `migration_batch` and I'd written
+  > `migration.batch`, which is a key in a dict that doesn't exist. I read
+  > that line probably thirty times.
+  >
+  > **dana:** you would have read it thirty more. that's what the debugger
+  > is for — it doesn't ask you what you wrote, it tells you what's there.
+  >
+  > **carol:** debugger line's gone from the file. I checked, because I
+  > said I would, and because a breakpoint in a nightly run is an outage
+  > with extra steps.
+  >
+  > **dana:** last one. everything in Dave's repo, one command, and it has
+  > to survive lint and a second run. bring all of it.
+
+  What you learned: `--start-at-task`, `--limit` and tags to shrink the
+  debugging loop, why skipped tasks don't set their facts, `--step` and
+  `--list-tasks`, the interactive debugger's `p task.args` /
+  `p task_vars[...]` / `redo`, and why `debugger:` must never reach the
+  repository.
+
+autoplay:
+  files:
+    legacy/silverpine-ops/migrate.yml: |
+      ---
+      - name: Silverpine data migration
+        hosts: all
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Pre-flight pause (stands in for the real six minutes)
+            ansible.builtin.command: sleep 2
+            changed_when: false
+
+          - name: Stage the migration manifest
+            ansible.builtin.copy:
+              dest: /etc/nimbus/migration-manifest.ini
+              mode: "0644"
+              content: |
+                batch_size=250
+                source=silverpine
+
+          - name: Read the manifest back
+            ansible.builtin.slurp:
+              src: /etc/nimbus/migration-manifest.ini
+            register: manifest_raw
+
+          - name: Work out the batch size
+            ansible.builtin.set_fact:
+              migration_batch: "{{ (manifest_raw.content | b64decode | regex_findall('batch_size=([0-9]+)') | first) | int }}"
+
+          - name: Write the migration record
+            ansible.builtin.copy:
+              dest: /etc/nimbus/migration.txt
+              mode: "0644"
+              content: |
+                host={{ inventory_hostname }}
+                batch={{ migration_batch }}
+
+          - name: Migration marker
+            ansible.builtin.copy:
+              dest: /etc/nimbus/migration-done.txt
+              mode: "0644"
+              content: |
+                migration=complete
+  commands:
+    - "ansible-playbook legacy/silverpine-ops/migrate.yml"

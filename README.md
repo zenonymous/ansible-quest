@@ -3,7 +3,7 @@
 A terminal-native, story-driven game that teaches Ansible from zero to
 production-grade. You play the new ops hire at **Nimbus Labs**, a startup
 whose infrastructure is held together with duct tape and the undocumented
-cron jobs of a departed sysadmin. Nine acts, 50 missions, every one validated
+cron jobs of a departed sysadmin. Ten acts, 56 missions, every one validated
 against **real state on real (containerized) servers** — never by grading
 your playbook text.
 
@@ -17,6 +17,7 @@ Act 6  Production Hardening      block/rescue, async, lint, molecule, capstone
 Act 7  Keeping the Lights On     hardening, day-2 ops, custom facts/modules, performance
 Act 8  Nobody Gets Paged         health as data, remediation, ansible-pull, timers/socket triggers
 Act 9  Garbage In                data-driven config, lookups vs slurp, argument specs, merging, gates
+Act 10 2 A.M. Forensics          reading errors, check mode, variable archaeology, connection triage
 ```
 
 ## Requirements
@@ -143,7 +144,7 @@ The story only advances on a passing check.
 
 ```bash
 tests/e2e.sh            # fresh setup + unit tests + auto-play Acts 1-2
-tests/e2e.sh all        # auto-play all missions (~22 min)
+tests/e2e.sh all        # auto-play all missions (~25 min)
 ```
 
 The autoplayer provisions each mission's fleet, first asserts the checks
@@ -257,6 +258,6 @@ src/ansible_quest/
   checks.py                  the validators (docker exec + local process checks)
   state.py, ui.py, config.py
   data/hosts.yaml            the host registry (stable ports, groups)
-  data/missions/act*/        50 missions, pure YAML
+  data/missions/act*/        56 missions, pure YAML
 tests/                       unit tests + autoplay E2E harness
 ```

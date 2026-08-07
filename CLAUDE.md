@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 Ansible Quest is a terminal-native, story-driven game that teaches Ansible. The
-learner plays an ops hire at "Nimbus Labs" across 9 acts / 50 missions. Every
+learner plays an ops hire at "Nimbus Labs" across 10 acts / 56 missions. Every
 mission is validated against **real state on real (containerized) servers** —
 never by grading playbook text. The "servers" are Docker containers running
 Debian 13 with systemd + sshd, published on stable localhost ports.
@@ -20,7 +20,7 @@ environment is load-bearing, not incidental — see "Environment gotchas".
 ./setup.sh --no-smoke            # skip the smoke test
 
 tests/e2e.sh                     # fresh setup + unit tests + autoplay acts 1-2
-tests/e2e.sh all                 # ... + autoplay ALL 50 missions (~22 min; the only full check)
+tests/e2e.sh all                 # ... + autoplay ALL 56 missions (~25 min; the only full check)
 
 # Unit tests (no Docker needed): schema, state machine, compose gen, check runners
 ~/.ansible-quest/venv/bin/python -m pytest tests -q
