@@ -1,0 +1,340 @@
+id: act12-01
+act: 12
+n: 1
+title: "The Last Script"
+concept: "Writing an inventory plugin: DOCUMENTATION, verify_file and parse — promoting a hand-rolled script into something the collection ships"
+hosts: [web01, cache01, db02]
+
+briefing: |
+  > **#ops-fires** — 09:40
+  >
+  > **carol:** I did an inventory of our automation, which is a sentence I
+  > enjoyed. Everything we own is now in the collection: the role, three
+  > filters, the lookup, the module. Versioned, documented, tested,
+  > shipped.
+  >
+  > **carol:** except one thing. the piece that decides *which servers
+  > exist*.
+  >
+  > **bob:** the act five script. it's still a python file in a directory
+  > with an exec bit and a prayer.
+  >
+  > **dana:** and it works. it's been correct for months. but it has no
+  > documentation, no options anyone can discover, no version, and the
+  > only way to know what it accepts is to read it.
+  >
+  > **priya:** so Meridian can install our collection and still can't
+  > answer "which hosts?" the way we do.
+  >
+  > **dana:** right. a script is something you run. a **plugin** is
+  > something Ansible knows about — it has a documented interface,
+  > `ansible-doc` renders it, and it ships in the package like everything
+  > else. today the last script becomes the last plugin.
+
+  One executable file is all that stands between this collection and
+  being complete.
+
+explainer: |
+  **A script and an inventory plugin do the same job very differently.**
+  The act 5 script is invoked, prints JSON, and exits — Ansible knows
+  nothing about it beyond that contract. A plugin is loaded *into* Ansible:
+  it declares its options, gets them validated and documented for free, and
+  can be shipped inside a collection.
+
+  **Three pieces make one.** The file lives at
+  `plugins/inventory/estate.py` in your collection:
+
+  ```python
+  from ansible.plugins.inventory import BaseInventoryPlugin
+
+
+  class InventoryModule(BaseInventoryPlugin):
+      NAME = 'nimbus.infra.estate'
+
+      def verify_file(self, path):
+          return super().verify_file(path) and path.endswith(('estate.yml', 'estate.yaml'))
+
+      def parse(self, inventory, loader, path, cache=True):
+          super().parse(inventory, loader, path, cache)
+          config = self._read_config_data(path)
+          ...
+          self.inventory.add_group('estate')
+          self.inventory.add_host(name, group='estate')
+          self.inventory.set_variable(name, 'sp_tier', tier)
+  ```
+
+  - **`verify_file`** is a cheap "is this mine?" — Ansible offers every
+    inventory source to every enabled plugin, so be specific or you'll be
+    handed YAML you don't understand.
+  - **`parse`** does the work. `self.inventory` is the object you populate:
+    `add_group`, `add_host`, `set_variable`. You never print JSON; you call
+    methods.
+  - **`_read_config_data(path)`** parses the source file *and* validates it
+    against your `DOCUMENTATION` options — which is where the free
+    validation comes from.
+
+  **The source file is what a user writes.** Not a script invocation — a
+  small YAML file naming the plugin and its options:
+
+  ```yaml
+  # inventory/30-estate.yml
+  plugin: nimbus.infra.estate
+  path: data/estate.json
+  ```
+
+  **`plugin:` is how it gets found.** The built-in `auto` plugin reads that
+  key and loads whatever it names, which is why this works without touching
+  `enable_plugins`. That matters here: our `ansible.cfg` points `inventory`
+  at a *directory*, and overriding `enable_plugins` badly would break the
+  act 5 script and the constructed source sitting beside this one. (For
+  plugins that can't rely on `auto`, `[inventory] enable_plugins` is the
+  lever — just remember it *replaces* the default list rather than adding to
+  it.)
+
+  **Sources merge, in filename order.** `10-nimbus_docker.py` supplies the
+  hosts and their connection details; `20-constructed.yml` adds derived
+  groups; your `30-estate.yml` adds the `estate` group and a per-host
+  `sp_tier` to hosts that already exist. Same host names, one merged view —
+  which is why your plugin doesn't need to know anything about SSH ports.
+
+  **Why bother, given the script works?** Because "it works" was never the
+  gap. `ansible-doc -t inventory nimbus.infra.estate` renders the options.
+  A typo in the source file gets rejected with a message naming the option
+  rather than a stack trace. And it travels in the tarball with a version
+  number, which the script could never do.
+
+objectives:
+  - "Write `collections/ansible_collections/nimbus/infra/plugins/inventory/estate.py` with `NAME`, `verify_file` and `parse`"
+  - "It reads the export path from its own `path:` option, validated via `DOCUMENTATION`"
+  - "It creates an `estate` group containing only the **active** systems, and sets `sp_tier` on each from the export's `Tier`, lowercased"
+  - "`~/nimbus/inventory/30-estate.yml` is the source file naming the plugin — no change to `enable_plugins`, which would break the sources beside it"
+  - "`~/nimbus/act12/estate-tier.yml` targets `hosts: estate` and writes `/etc/nimbus/tier.conf` with each box's tier; boxes outside the estate get nothing"
+  - "`ansible-doc -t inventory nimbus.infra.estate` renders, and re-running changes nothing"
+
+hints:
+  - "Build the plugin first and test it in isolation, pointing at it directly: `ansible-inventory -i inventory/30-estate.yml --list`. Once that shows the estate group, drop the source file into `inventory/` and check the merged view with `ansible-inventory --graph`."
+  - "If Ansible says it can't find the plugin, the `plugin:` line in the source file must be the full `nimbus.infra.estate`. If your source file is ignored entirely, `verify_file` is rejecting it — it must return True for the filename you chose. If options come back missing, you're reading the YAML yourself instead of calling `self._read_config_data(path)`, which is also what validates them."
+  - |
+    The core of `parse`:
+    ```python
+    config = self._read_config_data(path)
+    with open(config['path'], 'rb') as handle:
+        data = json.load(handle)
+    self.inventory.add_group('estate')
+    for system in data.get('systems', []):
+        if system.get('Status') == 'active':
+            name = str(system['HostName']).lower()
+            self.inventory.add_host(name, group='estate')
+            self.inventory.set_variable(name, 'sp_tier', str(system.get('Tier', '')).lower())
+    ```
+
+checks:
+  - id: plugin-is-documented
+    desc: "ansible-doc renders the inventory plugin"
+    type: local_command
+    cmd: "ansible-doc -t inventory nimbus.infra.estate"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "estate"}
+    fail: "carol: `ansible-doc -t inventory nimbus.infra.estate` won't render. It belongs at plugins/inventory/ inside the collection, and every documented option needs a description — that's the whole reason we're promoting the script."
+  - id: estate-group-is-built
+    desc: "the plugin builds an estate group with exactly the active systems"
+    type: local_command
+    cmd: "ansible-inventory --list | python3 -c \"import json,sys; d=json.load(sys.stdin); h=sorted(d.get('estate',{}).get('hosts',[])); assert h==['cache01','db02'], h; print('group ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "group ok"}
+    fail: "dana: the merged inventory should contain an `estate` group holding exactly cache01 and db02. If the group is missing, the source file isn't being picked up; if it has extra members, the Status filter isn't applied."
+  - id: tier-var-is-set
+    desc: "each estate host carries its tier from the export"
+    type: local_command
+    cmd: "ansible-inventory --host cache01 | python3 -c \"import json,sys; v=json.load(sys.stdin).get('sp_tier'); v=v.get('__ansible_unsafe') if isinstance(v,dict) else v; assert v=='edge', v; print('var ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "var ok"}
+    fail: "dana: cache01 should resolve sp_tier=edge from the plugin, lowercased from the export's Tier column. `set_variable` on the inventory object is what puts it there."
+  - id: estate-hosts-configured
+    desc: "a play targeting the estate group configures those boxes"
+    type: command
+    hosts: [cache01, db02]
+    cmd: "grep -qE '^tier=(edge|data)$' /etc/nimbus/tier.conf"
+    expect: {rc: 0}
+    fail: "bob: an estate box has no /etc/nimbus/tier.conf. The play targets `hosts: estate` — a group that only exists because your plugin created it — and writes the tier it supplied."
+  - id: outsiders-untouched
+    desc: "boxes outside the estate get nothing"
+    type: file_absent
+    host: web01
+    path: /etc/nimbus/tier.conf
+    fail: "dana: web01 isn't in the Silverpine export, so it isn't in the estate group and shouldn't be configured. If it was, the play is targeting something broader than the group."
+  - id: existing-inventory-still-works
+    desc: "the docker and constructed sources beside it still function"
+    type: local_command
+    cmd: "ansible-inventory --list | python3 -c \"import json,sys; d=json.load(sys.stdin); hv=d['_meta']['hostvars']; assert 'web01' in hv and hv['web01'].get('ansible_port'), 'docker inventory lost'; print('sources ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "sources ok"}
+    fail: "marcus: the dynamic docker inventory has stopped supplying connection details. Adding a source must not disturb the ones beside it — this is what happens when `enable_plugins` gets overridden and drops `script` or `auto`."
+  - id: tier-is-idempotent
+    desc: "the estate play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act12/estate-tier.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Same export, same tiers, same rendered file."
+
+solution: |
+  The plugin is in this mission's autoplay block. `~/nimbus/inventory/30-estate.yml`:
+  ```yaml
+  ---
+  plugin: nimbus.infra.estate
+  path: data/estate.json
+  ```
+
+  `~/nimbus/act12/estate-tier.yml`:
+  ```yaml
+  ---
+  - name: Tier marker for the acquired estate
+    hosts: estate
+    become: true
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Tier, from the inventory plugin
+        ansible.builtin.copy:
+          dest: /etc/nimbus/tier.conf
+          mode: "0644"
+          content: "tier={{ sp_tier }}\n"
+  ```
+
+  ```bash
+  ansible-inventory -i inventory/30-estate.yml --list   # the plugin alone
+  ansible-inventory --graph                             # the merged view
+  ansible-doc -t inventory nimbus.infra.estate
+  ansible-playbook act12/estate-tier.yml
+  ```
+
+  **Commentary.** The script and the plugin produce the same hosts. What
+  changed is everything around them: the source file is declarative and
+  validated, the options are discoverable with `ansible-doc`, a bad key is
+  rejected by name, and the whole thing ships inside a versioned tarball
+  instead of relying on a file with an exec bit being in the right place.
+
+  Notice too what the plugin *didn't* have to know. It never mentions SSH
+  ports, users or keys — because `10-nimbus_docker.py` already supplies
+  those for the same host names, and inventory sources merge into one view.
+  Each source contributes what it knows and nothing else, which is why
+  adding a fourth was five lines of YAML rather than a rewrite.
+
+debrief: |
+  > **bob:** `ansible-doc -t inventory nimbus.infra.estate`. it prints. the
+  > thing that decides which servers exist finally explains itself.
+  >
+  > **carol:** and it's in the tarball. everything we own is now in the
+  > tarball.
+  >
+  > **sam:** I put a typo in the source file — `paht:` — and it told me
+  > which option it didn't recognise instead of throwing a stack trace at
+  > me. the script would have just crashed inside json.load.
+  >
+  > **dana:** that's `_read_config_data` doing validation you got for free
+  > by documenting your options. which brings us to the thing I'd like you
+  > to look at tomorrow, because I ran `ansible-inventory --host cache01`
+  > and the tier came back wrapped in something odd.
+
+  What you learned: `BaseInventoryPlugin` with `NAME`, `verify_file` and
+  `parse`; populating `self.inventory` instead of printing JSON;
+  `_read_config_data` for parsing *and* validating a source file; how the
+  `auto` plugin finds a plugin from the `plugin:` key; and how multiple
+  inventory sources merge into one view.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/inventory/estate.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: estate
+      version_added: "1.3.0"
+      short_description: Hosts from an AssetTrackr estate export
+      description:
+        - Builds an inventory group from a Silverpine AssetTrackr JSON export,
+          containing every system whose status is active.
+        - Sets C(sp_tier) on each host from the export's Tier column, lowercased.
+      options:
+        plugin:
+          description: Token that identifies a source file as belonging to this plugin.
+          required: true
+          choices: ['nimbus.infra.estate']
+        path:
+          description: Path to the AssetTrackr JSON export.
+          required: true
+          type: str
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      # inventory/30-estate.yml
+      plugin: nimbus.infra.estate
+      path: data/estate.json
+      """
+
+      import json
+
+      from ansible.errors import AnsibleParserError
+      from ansible.plugins.inventory import BaseInventoryPlugin
+
+
+      class InventoryModule(BaseInventoryPlugin):
+          """Build an inventory group from an AssetTrackr export."""
+
+          NAME = "nimbus.infra.estate"
+
+          def verify_file(self, path):
+              if not super(InventoryModule, self).verify_file(path):
+                  return False
+              return path.endswith(("estate.yml", "estate.yaml"))
+
+          def parse(self, inventory, loader, path, cache=True):
+              super(InventoryModule, self).parse(inventory, loader, path, cache)
+              config = self._read_config_data(path)
+              export_path = config["path"]
+              try:
+                  with open(export_path, "rb") as handle:
+                      data = json.load(handle)
+              except (OSError, ValueError) as exc:
+                  raise AnsibleParserError("cannot read estate export %s: %s" % (export_path, exc))
+
+              self.inventory.add_group("estate")
+              for system in data.get("systems", []):
+                  if system.get("Status") != "active":
+                      continue
+                  name = str(system["HostName"]).lower()
+                  self.inventory.add_host(name, group="estate")
+                  self.inventory.set_variable(name, "sp_tier", str(system.get("Tier", "")).lower())
+    inventory/30-estate.yml: |
+      ---
+      plugin: nimbus.infra.estate
+      path: data/estate.json
+    act12/estate-tier.yml: |
+      ---
+      - name: Tier marker for the acquired estate
+        hosts: estate
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Tier, from the inventory plugin
+            ansible.builtin.copy:
+              dest: /etc/nimbus/tier.conf
+              mode: "0644"
+              content: "tier={{ sp_tier }}\n"
+  commands:
+    - "ansible-playbook act12/estate-tier.yml"

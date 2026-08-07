@@ -1,0 +1,443 @@
+id: act12-06
+act: 12
+n: 6
+title: "Two Point Oh"
+concept: "Capstone: shipping a major version — a real breaking change, a migration path, and every gate green from a clean-room install"
+hosts: [web01, cache01, db02]
+
+briefing: |
+  > **#ops-fires** — friday, 14:20
+  >
+  > **dana:** the collection now has two ways to answer the same question.
+  > the lookup from act 11 reads the export and returns hostnames. the
+  > inventory plugin reads the same export and builds a group with
+  > variables. the second one is strictly better and the first one exists
+  > because we wrote it first.
+  >
+  > **carol:** so we remove it.
+  >
+  > **dana:** which is a *breaking* change. Meridian pinned
+  > `>=1.1.0,<2.0.0` precisely so we couldn't do that to them without
+  > their say-so. So it goes out as **2.0.0**, and anyone who upgrades
+  > gets a clear error telling them what to use instead — not a mysterious
+  > "plugin not found".
+  >
+  > **priya:** and the pin they wrote in act 11 protects them
+  > automatically.
+  >
+  > **dana:** they keep getting 1.x until they choose to move. that's the
+  > entire promise of semantic versioning, and this is the first time
+  > we've had to keep the expensive half of it.
+  >
+  > **carol:** last gate. clean room, every check, and a README that
+  > explains the break before anyone hits it.
+
+  A major version is a promise you're allowed to break, once, loudly, with
+  directions. Ship it properly.
+
+explainer: |
+  **Removing something is the expensive half of semver.** Adding is easy:
+  minor bump, nobody's code changes. Removing means every consumer who used
+  the thing has to act — so it demands a major bump, and a major bump is a
+  version most people won't take until they have time.
+
+  That's the system working. Meridian's `>=1.1.0,<2.0.0` means your 2.0.0
+  simply won't be installed until they widen it deliberately. You get to
+  make the change; they get to choose when to absorb it.
+
+  **Removed does not mean vanished.** A plugin that simply disappears
+  produces "the lookup plugin nimbus.infra.estate was not found" — accurate
+  and useless. A removed plugin that stays behind as a stub can explain
+  itself:
+
+  ```python
+  class LookupModule(LookupBase):
+      def run(self, terms, variables=None, **kwargs):
+          raise AnsibleError(
+              "nimbus.infra.estate lookup was removed in 2.0.0. Use the "
+              "nimbus.infra.estate INVENTORY plugin instead: it builds an "
+              "'estate' group with sp_tier set per host. See the collection README.")
+  ```
+
+  One release carrying a signpost costs you a file and saves every consumer
+  a search. Drop the stub in the *next* major.
+
+  **Your own pin will block you first.** `requirements.yml` still says
+  `>=1.1.0,<2.0.0`, and that range excludes the version you just built — so
+  tooling that installs from it (including `ansible-lint`, which resolves
+  requirements before it lints) refuses to proceed. That is not an
+  inconvenience, it's the guarantee demonstrating itself on you before it
+  demonstrates itself on a customer. Widen the pin deliberately, as an act of
+  adoption.
+
+  **The README is where a break is announced.** Not the commit message, not
+  the changelog nobody reads first — the file a person opens when something
+  stops working. It needs: what changed, why, and what to do instead.
+
+  **Then every gate, from the artifact.** You've accumulated five of them
+  across three acts, and each answers a different question:
+
+  | gate | question |
+  |---|---|
+  | `ansible-test units` | do the functions handle their inputs? |
+  | `ansible-test sanity` | would a distribution platform accept this? |
+  | `ansible-lint` | would a reviewer accept the playbooks? |
+  | second run `changed=0` | can this be scheduled? |
+  | clean-room install | does the *artifact* work for someone who isn't you? |
+
+  The last one subsumes the others in importance, because it's the only one
+  that tests what you actually hand over. Everything else can pass on a
+  machine with your source tree on the path.
+
+  **What twelve acts have built.** A role, three filters, a lookup, a
+  module, an inventory plugin, a callback and an action plugin — every
+  extension point Ansible offers, documented, versioned, unit-tested,
+  sanity-clean, and installable by a stranger from a single file. Nimbus
+  Labs started with a sticky note that said *DON'T TOUCH web01 ON
+  THURSDAYS*.
+
+objectives:
+  - "Retire the `estate` **lookup** — leave a stub that raises a clear error naming the inventory plugin as its replacement"
+  - "Bump the collection to `2.0.0`, because removal is a breaking change"
+  - "Document the break in the collection README: what went, why, and what to use instead"
+  - "Build the artifact and install it into `dist/consumer2/`, a clean room"
+  - "`~/nimbus/act12/ship.yml`, run against **only** that install, configures the fleet using the inventory plugin's `estate` group, the action plugin and the filters — and the callback writes its receipt"
+  - "Widen our own `requirements.yml` pin to `>=2.0.0,<3.0.0` — the 1.x pin excludes 2.0.0, including for us"
+  - "All five gates green: units, sanity, lint, a second run at `changed=0`, and the clean-room run itself"
+
+hints:
+  - "Replace the lookup's `run()` body with a single `raise AnsibleError(...)` naming the replacement and the version — keep the DOCUMENTATION block so `ansible-doc` still explains what happened. Then bump galaxy.yml, rebuild, and install to `dist/consumer2`."
+  - "Run the whole thing with `ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer2` in front of it. If the callback stops firing under the clean room, it's because the receipt plugin has to be *in the artifact* too — check `build_ignore` isn't excluding plugins. If the inventory plugin can't be found, the same applies."
+  - |
+    The stub, in full:
+    ```python
+    class LookupModule(LookupBase):
+        def run(self, terms, variables=None, **kwargs):
+            raise AnsibleError(
+                "nimbus.infra.estate lookup was removed in 2.0.0. Use the "
+                "nimbus.infra.estate inventory plugin instead, which builds an "
+                "'estate' group with sp_tier set on each host.")
+    ```
+
+checks:
+  - id: major-version-shipped
+    desc: "the collection is 2.0.0 and the artifact matches"
+    type: local_command
+    cmd: "python3 -c \"import yaml; v=str(yaml.safe_load(open('collections/ansible_collections/nimbus/infra/galaxy.yml'))['version']); assert v=='2.0.0', v\" && test -f dist/nimbus-infra-2.0.0.tar.gz"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "carol: removing a published plugin is a breaking change, so galaxy.yml is 2.0.0 and the tarball must be rebuilt to match. Meridian's pin stops at 2.0.0 on purpose — that's the protection working."
+  - id: removed-lookup-explains-itself
+    desc: "the retired lookup fails with directions, not a mystery"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg={{ query('nimbus.infra.estate', 'data/estate.json') }}\" 2>&1 | grep -qiE 'removed in 2.0.0.*inventory|inventory plugin'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: using the retired lookup should raise an error naming the inventory plugin and the version it changed in. 'Plugin not found' is accurate and helps nobody — one stub release is what turns a break into a migration."
+  - id: clean-room-install
+    desc: "2.0.0 is installed into a directory of its own"
+    type: local_command
+    cmd: "test -f dist/consumer2/ansible_collections/nimbus/infra/MANIFEST.json"
+    expect: {rc: 0}
+    fail: "dana: install the 2.0.0 tarball into dist/consumer2 with `-p`. The clean room is the only test of the artifact rather than your source tree."
+  - id: fleet-configured-from-the-artifact
+    desc: "the estate is configured by the packaged inventory and action plugins"
+    type: file_contains
+    hosts: [cache01, db02]
+    path: /etc/nimbus/ship.conf
+    patterns: ["^shipped=2.0.0$", "^tier=(edge|data)$"]
+    fail: "bob: an estate box is missing /etc/nimbus/ship.conf with the version and its tier. That file proves the packaged inventory plugin supplied the group and the tier, and the packaged action plugin wrote the lines — all from the clean room."
+  - id: outsider-untouched
+    desc: "a box outside the estate is not configured"
+    type: file_absent
+    host: web01
+    path: /etc/nimbus/ship.conf
+    fail: "dana: web01 isn't in the export, so it isn't in the estate group and shouldn't be configured. Membership is decided by the plugin, as it has been since mission 1."
+  - id: receipt-written-from-the-artifact
+    desc: "the packaged callback recorded the run"
+    type: local_command
+    cmd: "python3 -c \"import json; d=json.load(open('.nimbus-receipt.json')); assert d['tasks'], d; print('receipt ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "receipt ok"}
+    fail: "carol: no receipt from the clean-room run. The callback has to be in the artifact too — if it only works from your source tree, it isn't shipped."
+  - id: our-own-pin-was-widened
+    desc: "requirements.yml accepts 2.x"
+    type: local_command
+    cmd: "python3 -c \"import yaml; c=yaml.safe_load(open('requirements.yml'))['collections']; e=[x for x in c if isinstance(x,dict) and x.get('name')=='nimbus.infra']; assert e and '2.0' in str(e[0]['version']) and '3.0' in str(e[0]['version']), e; print('pin ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "pin ok"}
+    fail: "dana: our own requirements.yml still pins nimbus.infra below 2.0.0, which excludes the release we just built — tooling that resolves requirements (ansible-lint does, before it lints) will refuse. Widening it is the adoption step every consumer has to take, including us."
+  - id: break-is-documented
+    desc: "the README explains the removal and the replacement"
+    type: local_command
+    cmd: "grep -q '2.0.0' collections/ansible_collections/nimbus/infra/README.md && grep -qi 'removed' collections/ansible_collections/nimbus/infra/README.md && grep -qi 'inventory' collections/ansible_collections/nimbus/infra/README.md"
+    expect: {rc: 0}
+    fail: "carol: the README must say what was removed in 2.0.0 and what replaces it. A breaking change nobody documented is just an outage with a version number."
+  - id: units-and-sanity-green
+    desc: "the shipped collection passes units and sanity"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13 && ansible-test sanity --test pep8 --test yamllint"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: units or sanity fails on the collection we're publishing. Both were green in act 12-05; if the retirement stub broke one, it's the stub that needs fixing, not the gate that needs skipping."
+  - id: lint-silent
+    desc: "ansible-lint has nothing to say about the shipping playbook"
+    type: local_command
+    cmd: "ansible-lint act12/ship.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings on the worked example we're shipping alongside a major release."
+  - id: ship-is-idempotent
+    desc: "the shipping run re-runs clean"
+    type: playbook_idempotent
+    playbook: "act12/ship.yml"
+    timeout: 900
+    fail: "dana: not changed=0 on the second run. Everything it writes is deterministic — sorted filter output, a fixed tier from the export, lines managed by the action plugin."
+
+solution: |
+  Retire the lookup to a stub (full file in the autoplay block), bump
+  `galaxy.yml` to `2.0.0`, document the break in the collection README, then:
+
+  ```bash
+  ansible-galaxy collection build collections/ansible_collections/nimbus/infra \
+      --output-path dist --force
+  ansible-galaxy collection install dist/nimbus-infra-2.0.0.tar.gz -p dist/consumer2 --force
+  ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer2 ansible-playbook act12/ship.yml
+  ```
+
+  `~/nimbus/act12/ship.yml`:
+  ```yaml
+  ---
+  - name: Configure the estate from nimbus.infra 2.0.0
+    hosts: estate
+    become: true
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Shipped version
+        nimbus.infra.managed_line:
+          path: /etc/nimbus/ship.conf
+          line: "shipped=2.0.0"
+
+      - name: Tier, from the inventory plugin
+        nimbus.infra.managed_line:
+          path: /etc/nimbus/ship.conf
+          line: "tier={{ sp_tier }}"
+  ```
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra
+  ansible-test units --python 3.13 && ansible-test sanity --test pep8 --test yamllint
+  cd ~/nimbus && ansible-lint act12/ship.yml
+  ```
+
+  **Commentary — the last one.** The most interesting thing in this mission
+  is the file that does nothing. The retirement stub has no features, adds
+  no capability, and exists purely so that one person, once, gets a sentence
+  instead of a puzzle. That is what shipping to other people costs, and
+  every act since the ninth has been quietly about the same thing: the gap
+  between code that works and code somebody else can rely on is made of
+  small, unglamorous, deliberate acts of care.
+
+  Look at what runs in the clean-room command. An inventory plugin decides
+  which servers exist. A callback records what happened. An action plugin
+  refuses to write outside the managed root. Filters render the config. A
+  role sets the MOTD. Every one of them came out of a 20-kilobyte tarball
+  with a version number on it, and none of them can reach back into the
+  repository that produced them.
+
+  Nimbus Labs began with an undocumented fleet, a departed sysadmin, and a
+  sticky note. It ends with a versioned, tested, documented package that a
+  company on the other side of the country installs on purpose — and a
+  fleet that keeps itself correct while everyone sleeps.
+
+debrief: |
+  > **#ops-fires** — friday, 17:30
+  >
+  > **carol:** 2.0.0 is out. Meridian's pin held them at 1.2.0, exactly as
+  > designed. their platform lead read the README, widened the pin,
+  > upgraded on a Tuesday morning with coffee, and hit the retirement
+  > stub once. she said the error message told her precisely what to do.
+  >
+  > **priya:** that's the whole thing, isn't it. not that nothing broke —
+  > that when it broke, it broke *considerately*.
+  >
+  > **bob:** every extension point Ansible has. we've written all of them.
+  >
+  > **sam:** I read act one of the onboarding doc this morning. it says
+  > "your predecessor Gerald left three weeks ago, nobody knows why,
+  > nobody knows how anything works, and the only documentation is a
+  > sticky note."
+  >
+  > **dana:** and now the documentation is `ansible-doc`, the knowledge is
+  > in a tarball, and the sticky note is in a frame in the kitchen.
+  >
+  > **marcus:** I framed it. it seemed right.
+  >
+  > **priya:** go home. all of you. the fleet's got this.
+
+  What you learned: why removal forces a major version, retirement stubs
+  that turn a break into a migration, documenting a breaking change where
+  people will actually find it, and running every gate you own against the
+  artifact rather than your source tree.
+
+  **Act 12 complete. Every extension point, versioned and shipped.** 🧩
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/lookup/estate.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: estate
+      version_added: "1.0.0"
+      short_description: Removed in 2.0.0 — use the estate inventory plugin
+      description:
+        - This lookup was removed in nimbus.infra 2.0.0.
+        - Use the C(nimbus.infra.estate) inventory plugin instead. It reads the same
+          export and builds an C(estate) group with C(sp_tier) set on each host,
+          which is both cheaper and usable as a play target.
+      options:
+        _terms:
+          description: Unused; retained so the plugin still loads and can explain itself.
+          type: list
+          elements: str
+          required: true
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      # Before (1.x):
+      #   estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+      # After (2.0.0): add inventory/30-estate.yml and target the group:
+      #   - hosts: estate
+      """
+
+      RETURN = r"""
+      _list:
+        description: Never returned; this plugin always raises.
+        type: list
+        elements: str
+      """
+
+      from ansible.errors import AnsibleError
+      from ansible.plugins.lookup import LookupBase
+
+
+      class LookupModule(LookupBase):
+          """Retired in 2.0.0; raises with directions to the replacement."""
+
+          def run(self, terms, variables=None, **kwargs):
+              raise AnsibleError(
+                  "nimbus.infra.estate lookup was removed in 2.0.0. Use the "
+                  "nimbus.infra.estate inventory plugin instead: it builds an "
+                  "'estate' group with sp_tier set on each host. See the collection "
+                  "README for the migration.")
+    collections/ansible_collections/nimbus/infra/galaxy.yml: |
+      ---
+      namespace: nimbus
+      name: infra
+      version: 2.0.0
+      readme: README.md
+      authors:
+        - Nimbus Labs ops
+      description: Nimbus Labs infrastructure roles and plugins.
+      license_file: LICENSE
+      tags: [infrastructure, linux]
+      repository: https://example.invalid/nimbus/infra
+      build_ignore:
+        - .git
+        - tests/output
+    collections/ansible_collections/nimbus/infra/README.md: |
+      # nimbus.infra
+
+      Nimbus Labs infrastructure collection. Version **2.0.0**.
+
+      ## Install
+
+          ansible-galaxy collection install nimbus-infra-2.0.0.tar.gz
+
+      Or pin it in `requirements.yml`:
+
+          collections:
+            - name: nimbus.infra
+              version: ">=2.0.0,<3.0.0"
+
+      ## Breaking change in 2.0.0
+
+      The **`nimbus.infra.estate` lookup has been removed.** It read the
+      AssetTrackr export and returned hostnames; the inventory plugin of the same
+      name does the same job better, building an `estate` group with `sp_tier` set
+      on every host, so it can be used as a play target.
+
+      Using the lookup now raises an error pointing here. To migrate, add an
+      inventory source:
+
+          # inventory/30-estate.yml
+          plugin: nimbus.infra.estate
+          path: data/estate.json
+
+      and target the group instead of querying the lookup:
+
+          - hosts: estate
+
+      Pins of the form `>=1.1.0,<2.0.0` are unaffected until you widen them.
+
+      ## What's inside
+
+      | name | type | what it does |
+      |---|---|---|
+      | `nimbus.infra.nimbus_motd` | role | writes a managed `/etc/motd` |
+      | `nimbus.infra.to_ini` | filter | renders a mapping as sorted `key=value` lines |
+      | `nimbus.infra.bytes_human` | filter | renders a byte count as `5.0 MiB` |
+      | `nimbus.infra.estate` | inventory | builds an `estate` group from an AssetTrackr export |
+      | `nimbus.infra.receipt` | callback | writes a JSON receipt of every run |
+      | `nimbus.infra.managed_line` | action | ensures a line, refusing paths outside `/etc/nimbus/` |
+
+      Run `ansible-doc -t <type> nimbus.infra.<name>` for any of them.
+    inventory/30-estate.yml: |
+      ---
+      # AssetTrackr reissued a clean export after the tampered-field incident.
+      plugin: nimbus.infra.estate
+      path: data/estate.json
+    requirements.yml: |
+      ---
+      collections:
+        - name: community.general
+        - name: community.docker
+        - name: nimbus.infra
+          version: ">=2.0.0,<3.0.0"
+    act12/ship.yml: |
+      ---
+      - name: Configure the estate from nimbus.infra 2.0.0
+        hosts: estate
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Shipped version
+            nimbus.infra.managed_line:
+              path: /etc/nimbus/ship.conf
+              line: "shipped=2.0.0"
+
+          - name: Tier, from the inventory plugin
+            nimbus.infra.managed_line:
+              path: /etc/nimbus/ship.conf
+              line: "tier={{ sp_tier }}"
+  commands:
+    - "ansible-galaxy collection build collections/ansible_collections/nimbus/infra --output-path dist --force"
+    - "ansible-galaxy collection install dist/nimbus-infra-2.0.0.tar.gz -p dist/consumer2 --force"
+    - "ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer2 ansible-playbook act12/ship.yml"

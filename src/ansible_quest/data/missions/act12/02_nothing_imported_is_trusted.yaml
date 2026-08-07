@@ -1,0 +1,360 @@
+id: act12-02
+act: 12
+n: 2
+title: "Nothing You Import Is Trusted"
+concept: "ansible-core 2.19's trust model: why data your plugin imports is inert in templates, and the one API that deliberately opts out"
+hosts: [cache01, db02]
+
+workspace_files:
+  data/estate-tampered.json: |
+    {
+      "_comment": "AssetTrackr export. Someone has been editing fields by hand again.",
+      "exported_at": "2026-08-08",
+      "systems": [
+        {"HostName": "CACHE01", "Role": "Cache", "Tier": "{{ 7 * 6 }}", "Status": "active", "ram_gb": 4},
+        {"HostName": "DB02", "Role": "Database", "Tier": "Data", "Status": "active", "ram_gb": 16},
+        {"HostName": "SP-GHOST01", "Role": "Web", "Tier": "App", "Status": "decommissioned", "ram_gb": 2}
+      ]
+    }
+
+briefing: |
+  > **#ops-fires** — 10:20
+  >
+  > **carol:** I need everyone to look at row one of the export.
+  >
+  > **bob:** Tier is `{{ 7 * 6 }}`.
+  >
+  > **carol:** Tier is `{{ 7 * 6 }}`. In a file we do not control, that we
+  > feed into an inventory plugin, whose values we render into config on
+  > production servers.
+  >
+  > **marcus:** so what got written to cache01?
+  >
+  > **carol:** that's the thing. I checked, expecting to write an incident
+  > report. It wrote `{{ 7 * 6 }}`. Literally. The braces and everything.
+  >
+  > **dana:** because ansible-core stopped trusting strings it didn't
+  > author. anything a plugin brings in from outside is *data* now — it
+  > can be written, compared and stored, but it will not be executed as a
+  > template.
+  >
+  > **carol:** and if it were 2024?
+  >
+  > **dana:** if it were 2024 that field would have been evaluated, and
+  > `7 * 6` is the friendly version of what somebody could have put there.
+  >
+  > **priya:** I want to understand this properly rather than being
+  > grateful for it. Including how we'd turn it off, so we know never to.
+
+  The export contains a live template. Nothing happened. Find out exactly
+  why, and what it would take to break it.
+
+explainer: |
+  **Since ansible-core 2.19, strings carry trust.** A string that Ansible
+  itself authored — your playbooks, your `group_vars`, your templates — is
+  *trusted*: when it's used in a templating context it gets evaluated. A
+  string that arrived from outside — a JSON export, an API response, a
+  file your plugin read — is *untrusted*: it is used as a value and never
+  evaluated.
+
+  ```
+  untrusted:  sp_tier = "{{ 7 * 6 }}"   ->  renders as  {{ 7 * 6 }}
+  trusted:    sp_tier = "{{ 7 * 6 }}"   ->  renders as  42
+  ```
+
+  Same bytes, different provenance, different behaviour. That's the whole
+  model.
+
+  **Why it exists.** Template evaluation on the control node is arbitrary
+  code execution as the user running `ansible-playbook`. Before 2.19, a
+  value that came from a CMDB, a cloud API or a colleague's spreadsheet
+  could be evaluated as a template just because it happened to contain
+  braces — so anyone who could write to your data source could run code on
+  your laptop. The change makes the safe thing the default, and it's why
+  the tampered export did nothing.
+
+  **You'll see it surface as `__ansible_unsafe`.** Dump the inventory as
+  JSON and untrusted values appear wrapped:
+
+  ```bash
+  ansible-inventory --host cache01
+  # "sp_tier": {"__ansible_unsafe": "{{ 7 * 6 }}"}
+  ```
+
+  That's not corruption; it's the tag being made visible by the JSON
+  serialiser. In a play the value is an ordinary string.
+
+  **The opt-out, and it is a genuine footgun.** `ansible.template` exposes
+  two public functions:
+
+  ```python
+  from ansible.template import trust_as_template, is_trusted_as_template
+
+  self.inventory.set_variable(name, 'sp_tier', trust_as_template(value))
+  ```
+
+  Now that value *will* be evaluated when a play references it. There are
+  narrow legitimate uses — a plugin sourcing templates from a location you
+  control, where the template-ness is the point. There is no legitimate use
+  for applying it to a third party's spreadsheet, and the fact that it's one
+  function call away is exactly why it should be an option somebody has to
+  ask for, defaulting to off.
+
+  **Where trust does *not* help.** Marking a lookup's return value trusted
+  does not make it render — a value substituted into `{{ ... }}` is output,
+  not a template source. Trust governs strings the engine will *use as
+  templates*, which in practice means variables. Knowing that boundary saves
+  an afternoon of confusion.
+
+  **The design lesson underneath.** Your plugin is the border crossing.
+  Everything on the far side is somebody else's data with somebody else's
+  standards, and the engine now assumes the worst on your behalf. Making
+  that assumption defeatable only through a documented, default-off option
+  is what a good plugin does with a dangerous capability.
+
+objectives:
+  - "Point `inventory/30-estate.yml` at the tampered export — the story is that this is now the live file"
+  - "Add a `trust_templates` option to the inventory plugin, documented, **defaulting to false**"
+  - "When false (the default), values are set exactly as read, so `{{ 7 * 6 }}` stays inert"
+  - "When true, values are wrapped with `trust_as_template` and will be evaluated"
+  - "`~/nimbus/act12/tier-report.yml` writes `/etc/nimbus/tier-report.conf` from `sp_tier` — under the default inventory it must contain the braces, literally"
+  - "`~/nimbus/act12/trusted-estate.yml` is a second source with the option on, for demonstrating the difference — and `ansible-doc` shows the option"
+
+hints:
+  - "See it for yourself first: `ansible-inventory --host cache01` shows the value wrapped as `__ansible_unsafe`, and `ansible cache01 -m debug -a var=sp_tier` shows it rendering literally. Then add the option to `DOCUMENTATION` with `type: bool` and `default: false`, and read it in `parse` with `self.get_option('trust_templates')`."
+  - "The import is `from ansible.template import trust_as_template`. Wrap only when the option is on: `value = trust_as_template(value) if trust else value`. To compare the two behaviours, pass both inventories at once — `ansible -i inventory -i act12/trusted-estate.yml cache01 -m debug -a var=sp_tier` — so the box keeps its connection details from the docker source while the later source supplies the trusted variable."
+  - |
+    In `parse`:
+    ```python
+    trust = self.get_option('trust_templates')
+    ...
+    tier = str(system.get('Tier', '')).lower()
+    self.inventory.set_variable(name, 'sp_tier', trust_as_template(tier) if trust else tier)
+    ```
+    and in `DOCUMENTATION`:
+    ```yaml
+    trust_templates:
+      description: Evaluate values from the export as templates. Leave this off.
+      type: bool
+      default: false
+    ```
+
+checks:
+  - id: tampered-value-is-inert
+    desc: "the injected template is written to the box literally, not evaluated"
+    type: file_contains
+    host: cache01
+    path: /etc/nimbus/tier-report.conf
+    patterns: ["\\{\\{ 7 \\* 6 \\}\\}"]
+    fail: "carol: cache01's tier-report.conf should contain the braces exactly as they appear in the export. If it says 42, something is trusting a third party's spreadsheet — which is the incident I was expecting to write up."
+  - id: never-evaluated-anywhere
+    desc: "no box has an evaluated version of the injected expression"
+    type: command
+    hosts: [all]
+    cmd: "! grep -q '^tier=42$' /etc/nimbus/tier-report.conf"
+    expect: {rc: 0}
+    fail: "carol: a box has tier=42, meaning the export's expression was executed. The default must leave imported values untrusted."
+  - id: default-is-off
+    desc: "the plugin's trust option defaults to false"
+    type: local_command
+    cmd: "ansible cache01 -m debug -a var=sp_tier 2>&1 | grep -q '7 \\* 6'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: under the normal inventory, sp_tier should still show the literal expression. If it resolves to 42, `trust_templates` is defaulting to true — a dangerous capability has to be opt-in."
+  - id: opting-in-does-work
+    desc: "with the option on, the value is evaluated — proving the API is understood"
+    type: local_command
+    cmd: "ansible -i inventory -i act12/trusted-estate.yml cache01 -m debug -a var=sp_tier 2>&1 | grep -qE '\"sp_tier\": *\"?42\"?'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: with trust_templates on, sp_tier should resolve to 42. If it stays literal, `trust_as_template` isn't being applied — the point of the exercise is to know exactly which line makes the difference."
+  - id: option-is-documented
+    desc: "ansible-doc shows the new option"
+    type: local_command
+    cmd: "ansible-doc -t inventory nimbus.infra.estate 2>/dev/null | grep -q 'trust_templates'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "carol: `trust_templates` must appear in `ansible-doc`. An undocumented switch that disables a security default is worse than no switch at all."
+  - id: report-is-idempotent
+    desc: "the report play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act12/tier-report.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The same inert string renders to the same bytes every time."
+
+solution: |
+  The plugin gains one option and one conditional — full file in this
+  mission's autoplay block:
+
+  ```python
+  from ansible.template import trust_as_template
+  ...
+  trust = self.get_option("trust_templates")
+  tier = str(system.get("Tier", "")).lower()
+  self.inventory.set_variable(name, "sp_tier", trust_as_template(tier) if trust else tier)
+  ```
+
+  `inventory/30-estate.yml` now points at the tampered export, and
+  `act12/trusted-estate.yml` is the same source with `trust_templates: true`
+  for comparison.
+
+  ```bash
+  ansible-inventory --host cache01                       # __ansible_unsafe wrapper
+  ansible cache01 -m debug -a var=sp_tier                # literal braces
+  ansible -i inventory -i act12/trusted-estate.yml cache01 -m debug -a var=sp_tier   # 42
+  ```
+
+  **Commentary.** Run those last two commands back to back. Same plugin,
+  same export, same host — one prints `{{ 7 * 6 }}` and the other prints
+  `42`, and the only difference is a function call inside the plugin. That
+  is the entire trust model, and it's worth seeing as a pair, because the
+  second command is what every version of Ansible before 2.19 did *by
+  default, always*.
+
+  The reason this matters more than it looks: a template is not a string
+  format, it's a program. Evaluating one is executing code on the control
+  node with your credentials. For years the rule was "any string that
+  contains braces is a program", which is fine when you wrote the string and
+  catastrophic when a vendor's CMDB did. The 2.19 model draws the boundary
+  where it always belonged — at provenance rather than at syntax.
+
+  Which is why `trust_templates` defaults to false and always should. The
+  option exists so the capability is *available and visible*; a plugin that
+  silently trusts its inputs offers the same power with none of the
+  accountability.
+
+debrief: |
+  > **carol:** I've closed the incident as "no impact, by design". First
+  > time I've written that sentence and meant it.
+  >
+  > **bob:** who put the expression in the export?
+  >
+  > **marcus:** AssetTrackr's CSV import. someone had a formula in a
+  > spreadsheet cell and it exported as text. genuinely nobody was being
+  > clever.
+  >
+  > **dana:** which is the more common case, and the more dangerous one.
+  > an attacker at least has to find you. a spreadsheet just does that
+  > eventually.
+  >
+  > **priya:** and our plugin can turn the protection off?
+  >
+  > **dana:** it can, it's documented, it's off, and now three people in
+  > this room know exactly what it does. that's the difference between a
+  > footgun and a tool.
+
+  What you learned: the 2.19 trust model and why provenance beats syntax as
+  a security boundary, `__ansible_unsafe` in serialised output,
+  `trust_as_template` / `is_trusted_as_template` as the deliberate opt-out,
+  where trust does and doesn't apply, and why a dangerous capability belongs
+  behind a documented, default-off option.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/inventory/estate.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: estate
+      version_added: "1.3.0"
+      short_description: Hosts from an AssetTrackr estate export
+      description:
+        - Builds an inventory group from a Silverpine AssetTrackr JSON export,
+          containing every system whose status is active.
+        - Sets C(sp_tier) on each host from the export's Tier column, lowercased.
+      options:
+        plugin:
+          description: Token that identifies a source file as belonging to this plugin.
+          required: true
+          choices: ['nimbus.infra.estate']
+        path:
+          description: Path to the AssetTrackr JSON export.
+          required: true
+          type: str
+        trust_templates:
+          description:
+            - Evaluate values from the export as Jinja templates.
+            - The export is third-party data; leave this off. It exists so the
+              capability is visible and deliberate rather than accidental.
+          type: bool
+          default: false
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      # inventory/30-estate.yml
+      plugin: nimbus.infra.estate
+      path: data/estate-tampered.json
+      """
+
+      import json
+
+      from ansible.errors import AnsibleParserError
+      from ansible.plugins.inventory import BaseInventoryPlugin
+      from ansible.template import trust_as_template
+
+
+      class InventoryModule(BaseInventoryPlugin):
+          """Build an inventory group from an AssetTrackr export."""
+
+          NAME = "nimbus.infra.estate"
+
+          def verify_file(self, path):
+              if not super(InventoryModule, self).verify_file(path):
+                  return False
+              return path.endswith(("estate.yml", "estate.yaml"))
+
+          def parse(self, inventory, loader, path, cache=True):
+              super(InventoryModule, self).parse(inventory, loader, path, cache)
+              config = self._read_config_data(path)
+              export_path = config["path"]
+              trust = self.get_option("trust_templates")
+              try:
+                  with open(export_path, "rb") as handle:
+                      data = json.load(handle)
+              except (OSError, ValueError) as exc:
+                  raise AnsibleParserError("cannot read estate export %s: %s" % (export_path, exc))
+
+              self.inventory.add_group("estate")
+              for system in data.get("systems", []):
+                  if system.get("Status") != "active":
+                      continue
+                  name = str(system["HostName"]).lower()
+                  self.inventory.add_host(name, group="estate")
+                  tier = str(system.get("Tier", "")).lower()
+                  self.inventory.set_variable(
+                      name, "sp_tier", trust_as_template(tier) if trust else tier)
+    inventory/30-estate.yml: |
+      ---
+      plugin: nimbus.infra.estate
+      path: data/estate-tampered.json
+    act12/trusted-estate.yml: |
+      ---
+      # The same source with the safety off, for comparison only. Never in inventory/.
+      plugin: nimbus.infra.estate
+      path: data/estate-tampered.json
+      trust_templates: true
+    act12/tier-report.yml: |
+      ---
+      - name: Report each estate box's tier, exactly as the export gave it
+        hosts: estate
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Tier, verbatim
+            ansible.builtin.copy:
+              dest: /etc/nimbus/tier-report.conf
+              mode: "0644"
+              content: "tier={{ sp_tier }}\n"
+  commands:
+    - "ansible-playbook act12/tier-report.yml"

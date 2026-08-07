@@ -1,0 +1,385 @@
+id: act12-04
+act: 12
+n: 4
+title: "Before It Leaves the Building"
+concept: "Writing an action plugin: controller-side validation, delegating to a module with _execute_module, and the companion module that documents it"
+hosts: [web01, cache01, db02]
+
+briefing: |
+  > **#ops-fires** — 09:05
+  >
+  > **marcus:** somebody — and it was me — ran a playbook with a path typo
+  > and wrote a config file to `/etc/passwd.d/app.conf`. which doesn't
+  > exist, so it created it. an empty directory full of our config, in
+  > /etc, on four boxes.
+  >
+  > **carol:** no harm done, but I want to talk about the class of thing.
+  > we have a rule — managed files live under `/etc/nimbus/` — and the
+  > rule is enforced by everyone remembering it.
+  >
+  > **dana:** so we make the rule a *plugin*. not a `when:` in every
+  > playbook, and not documentation. a task type that physically cannot
+  > write outside the managed root, because it refuses before it ships
+  > anything to the server.
+  >
+  > **sam:** the module you wrote in act 7 runs *on* the box though. by
+  > the time it could refuse, it's already there.
+  >
+  > **dana:** exactly right, and that's the distinction we've never
+  > covered. modules run on the target. **action plugins** run on the
+  > controller, before anything is shipped. that's where a guardrail
+  > belongs.
+
+  A rule everyone remembers is a rule that gets forgotten at 4pm on a
+  Friday. Put it somewhere it can't be.
+
+explainer: |
+  **Every task you have ever run went through an action plugin.** When you
+  write `ansible.builtin.copy`, the controller runs `copy`'s *action*
+  plugin, which does the controller-side work — templating `content` into a
+  temp file, deciding what to transfer — and then ships the `copy` *module*
+  to the target to do the rest. The pairing is invisible and universal.
+
+  **The split, precisely:**
+
+  | | runs where | can see |
+  |---|---|---|
+  | **action plugin** | the controller | your repo, all variables, the task args before anything is sent |
+  | **module** | the target | the machine being configured |
+
+  That's why validation belongs in an action plugin. A module can only
+  refuse *after* it has been copied to the server and executed; an action
+  plugin refuses while the decision is still cheap and local.
+
+  ```python
+  from ansible.errors import AnsibleActionFail
+  from ansible.plugins.action import ActionBase
+
+  MANAGED_ROOT = "/etc/nimbus/"
+
+
+  class ActionModule(ActionBase):
+      TRANSFERS_FILES = False
+
+      def run(self, tmp=None, task_vars=None):
+          result = super().run(tmp, task_vars)
+          del tmp
+          args = self._task.args.copy()
+          path = args.get("path")
+          if not isinstance(path, str) or not path.startswith(MANAGED_ROOT):
+              raise AnsibleActionFail("managed_line refuses %r: managed files live under %s"
+                                      % (path, MANAGED_ROOT))
+          result.update(self._execute_module(
+              module_name="ansible.builtin.lineinfile",
+              module_args={"path": path, "line": args.get("line"), "create": True, "mode": "0644"},
+              task_vars=task_vars))
+          return result
+  ```
+
+  **`_execute_module` is how you delegate.** You are not reimplementing
+  `lineinfile`; you are validating and then handing the real work to a module
+  that already does it correctly — including idempotence, check mode and
+  diff support, all for free.
+
+  **One trap worth knowing.** `_execute_module` ships a *module*, so it only
+  understands module arguments. `ansible.builtin.copy` accepts `content:`
+  only because copy's **action** plugin turns it into a file first — call the
+  copy *module* directly with `content:` and it fails with "Source None not
+  found". Delegate to modules that stand alone (`lineinfile`, `file`,
+  `systemd_service`) or you'll be reimplementing the action half too.
+
+  **Documentation lives in a companion module.** `ansible-doc -t module
+  nimbus.infra.managed_line` will not find an action plugin — so collections
+  ship a module file of the same name carrying `DOCUMENTATION`, `EXAMPLES`
+  and `RETURN`. At execution the action plugin wins; for documentation and
+  sanity tests, the module file is what exists. `ansible.builtin.copy` and
+  `template` are built exactly this way.
+
+  **The design point.** You now have three places a rule could live: a
+  `when:` in each playbook (forgotten), a module on the target (too late), or
+  an action plugin (before anything leaves). Guardrails belong as early and
+  as centrally as they can go — which in Ansible means the controller, in a
+  plugin, shipped in the collection.
+
+objectives:
+  - "Write `plugins/action/managed_line.py`: refuse any `path` not under `/etc/nimbus/`, with a clear `AnsibleActionFail`"
+  - "Otherwise delegate to `ansible.builtin.lineinfile` via `_execute_module`, so idempotence and check mode come for free"
+  - "Write the companion `plugins/modules/managed_line.py` carrying the documentation, so `ansible-doc -t module nimbus.infra.managed_line` renders"
+  - "`~/nimbus/act12/managed.yml` uses it to put `mode=active` and `owner=nimbus` into `/etc/nimbus/app.conf` on every box"
+  - "A refused path must fail **before anything reaches the server** — nothing is created at the forbidden location"
+  - "Re-running changes nothing"
+
+hints:
+  - "Subclass `ActionBase`, implement `run(self, tmp=None, task_vars=None)`, start with `result = super().run(tmp, task_vars)` and end by `result.update(self._execute_module(...))`. Test the refusal first — it's the half that needs no server at all."
+  - "If your task errors with 'Source None not found', you're delegating to the copy *module* with `content:`, which only copy's action plugin understands — delegate to `lineinfile` instead. If `ansible-doc` can't find it, you need the companion module file; the action plugin still wins at execution time."
+  - |
+    The refusal, and the delegation:
+    ```python
+    if not isinstance(path, str) or not path.startswith(MANAGED_ROOT):
+        raise AnsibleActionFail(
+            "managed_line refuses %r: managed files live under %s" % (path, MANAGED_ROOT))
+    result.update(self._execute_module(
+        module_name="ansible.builtin.lineinfile",
+        module_args={"path": path, "line": args.get("line"), "create": True, "mode": "0644"},
+        task_vars=task_vars))
+    ```
+
+checks:
+  - id: module-is-documented
+    desc: "ansible-doc renders the companion module"
+    type: local_command
+    cmd: "ansible-doc -t module nimbus.infra.managed_line"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "managed_line"}
+    fail: "carol: `ansible-doc -t module nimbus.infra.managed_line` won't render. An action plugin is invisible to ansible-doc — it needs a companion module file of the same name carrying the documentation, exactly like ansible.builtin.copy does."
+  - id: managed-lines-written
+    desc: "the plugin writes the managed config on every box"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/app.conf
+    patterns: ["^mode=active$", "^owner=nimbus$"]
+    fail: "bob: /etc/nimbus/app.conf is missing its lines on a box. Once the path passes validation the action plugin should hand the real work to lineinfile — you're not reimplementing it."
+  - id: bad-path-is-refused
+    desc: "a path outside the managed root fails with the plugin's own message"
+    type: local_command
+    cmd: "ansible-playbook act12/managed-refused.yml 2>&1 | grep -q 'managed_line refuses'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "marcus: writing outside /etc/nimbus/ should fail with the plugin's message naming the path. If it succeeded, the guardrail isn't a guardrail; if it failed with a Python traceback, use AnsibleActionFail so it reads like every other Ansible error."
+  - id: nothing-reached-the-server
+    desc: "the refused path was never created on the box"
+    type: file_absent
+    hosts: [all]
+    path: /tmp/nimbus-escape.conf
+    fail: "dana: the forbidden file exists on a box, which means the refusal happened after something was already shipped. Validate in the action plugin's run() before calling _execute_module — that's the entire reason the guardrail lives on the controller."
+  - id: refused-even-in-check-mode
+    desc: "validation happens on the controller, so a dry run refuses too"
+    type: local_command
+    cmd: "ansible-playbook act12/managed-refused.yml --check 2>&1 | grep -q 'managed_line refuses'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: a dry run should refuse the bad path just as firmly. Controller-side validation doesn't depend on reaching the target at all — if --check sails through, the check is happening somewhere too late."
+  - id: managed-is-idempotent
+    desc: "the managed play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act12/managed.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Delegating to lineinfile means idempotence is inherited — if it churns, the delegation is being bypassed or the args differ between runs."
+
+solution: |
+  Both files are in this mission's autoplay block: the action plugin that
+  validates and delegates, and the companion module that documents it.
+
+  `~/nimbus/act12/managed.yml`:
+  ```yaml
+  ---
+  - name: Managed config, enforced by the plugin
+    hosts: all
+    become: true
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Application mode
+        nimbus.infra.managed_line:
+          path: /etc/nimbus/app.conf
+          line: "mode=active"
+
+      - name: Application owner
+        nimbus.infra.managed_line:
+          path: /etc/nimbus/app.conf
+          line: "owner=nimbus"
+  ```
+
+  ```bash
+  ansible-doc -t module nimbus.infra.managed_line
+  ansible-playbook act12/managed.yml
+  ansible-playbook act12/managed-refused.yml          # refused, nothing shipped
+  ansible-playbook act12/managed-refused.yml --check   # refused just as firmly
+  ```
+
+  **Commentary.** The check that says the most is the one asserting nothing
+  exists at the forbidden path. A module could have refused that write too —
+  but only after being copied to the server and executed there, which means
+  the refusal is a *report* rather than a *prevention*. Moving the rule to
+  the controller changes it from "we noticed" to "it never happened".
+
+  And notice how little the plugin does. Fifteen lines: copy the args, check
+  one prefix, hand everything else to `lineinfile`. It inherits idempotence,
+  check mode and diff support because it delegates rather than
+  reimplements — which is the difference between adding a guardrail and
+  forking a module you'll now have to maintain forever.
+
+  The companion module file is the last piece of the plugin system's shape
+  worth knowing: `copy`, `template`, `fetch` and half of `ansible.builtin`
+  are action/module pairs exactly like this one. The thing you've typed a
+  thousand times has been two programs on two machines the whole time.
+
+debrief: |
+  > **marcus:** I tried my original typo. `/etc/passwd.d/app.conf`. it
+  > refused, named the path, and nothing was sent anywhere. it didn't even
+  > connect.
+  >
+  > **dana:** it didn't need to. that's the point of the controller half.
+  >
+  > **carol:** "managed files are constrained by tooling rather than
+  > convention" is a sentence I can put in front of an auditor, and it's
+  > true, which is my favourite combination.
+  >
+  > **bob:** so we've now written a module, a filter, a lookup, an
+  > inventory plugin, a callback and an action plugin.
+  >
+  > **dana:** which is most of the ways Ansible can be extended. one thing
+  > left before we ship it, and it's the one nobody enjoys until the first
+  > time it saves them.
+
+  What you learned: the action/module split and why it exists,
+  `ActionBase.run` with `AnsibleActionFail` for controller-side refusal,
+  `_execute_module` to delegate real work (and why `content:` doesn't
+  survive the trip), the companion module that carries documentation, and
+  why guardrails belong as early in the pipeline as they can go.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/action/managed_line.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      from ansible.errors import AnsibleActionFail
+      from ansible.plugins.action import ActionBase
+
+      MANAGED_ROOT = "/etc/nimbus/"
+
+
+      class ActionModule(ActionBase):
+          """Refuse writes outside the managed root, then delegate to lineinfile."""
+
+          TRANSFERS_FILES = False
+
+          def run(self, tmp=None, task_vars=None):
+              result = super(ActionModule, self).run(tmp, task_vars)
+              del tmp
+
+              args = self._task.args.copy()
+              path = args.get("path")
+              if not isinstance(path, str) or not path.startswith(MANAGED_ROOT):
+                  raise AnsibleActionFail(
+                      "managed_line refuses %r: managed files live under %s"
+                      % (path, MANAGED_ROOT))
+
+              module_args = {
+                  "path": path,
+                  "line": args.get("line"),
+                  "create": True,
+                  "mode": args.get("mode", "0644"),
+              }
+              result.update(self._execute_module(
+                  module_name="ansible.builtin.lineinfile",
+                  module_args=module_args,
+                  task_vars=task_vars))
+              return result
+    collections/ansible_collections/nimbus/infra/plugins/modules/managed_line.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      module: managed_line
+      version_added: "1.3.0"
+      short_description: Ensure a line in a Nimbus-managed file
+      description:
+        - Ensures a line is present in a configuration file, refusing any path
+          outside the managed root before anything is sent to the target.
+        - The work is performed by the action plugin of the same name, which
+          validates on the controller and then delegates to M(ansible.builtin.lineinfile).
+      options:
+        path:
+          description: File to manage. Must sit under C(/etc/nimbus/).
+          type: str
+          required: true
+        line:
+          description: Line to ensure is present.
+          type: str
+          required: true
+        mode:
+          description: Mode for the file if it has to be created.
+          type: str
+          default: "0644"
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      - name: Application mode
+        nimbus.infra.managed_line:
+          path: /etc/nimbus/app.conf
+          line: "mode=active"
+      """
+
+      RETURN = r"""
+      changed:
+        description: Whether the file was modified.
+        type: bool
+        returned: always
+      """
+
+      from ansible.module_utils.basic import AnsibleModule
+
+
+      def main():
+          # Execution is handled by the action plugin of the same name; this module
+          # exists so the task type is documented and testable like any other.
+          AnsibleModule(
+              argument_spec=dict(
+                  path=dict(type="str", required=True),
+                  line=dict(type="str", required=True),
+                  mode=dict(type="str", default="0644"),
+              ),
+              supports_check_mode=True,
+          )
+
+
+      if __name__ == "__main__":
+          main()
+    act12/managed.yml: |
+      ---
+      - name: Managed config, enforced by the plugin
+        hosts: all
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Application mode
+            nimbus.infra.managed_line:
+              path: /etc/nimbus/app.conf
+              line: "mode=active"
+
+          - name: Application owner
+            nimbus.infra.managed_line:
+              path: /etc/nimbus/app.conf
+              line: "owner=nimbus"
+    act12/managed-refused.yml: |
+      ---
+      - name: Prove the guardrail refuses before anything is shipped
+        hosts: all
+        become: true
+        tasks:
+          - name: Try to escape the managed root
+            nimbus.infra.managed_line:
+              path: /tmp/nimbus-escape.conf
+              line: "should=never-exist"
+            ignore_errors: true
+  commands:
+    - "ansible-playbook act12/managed.yml"

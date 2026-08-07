@@ -19,6 +19,8 @@ tooling = [
     "ansible-lint>=24.0",
     "molecule>=24.0",
     "molecule-plugins[docker]>=23.5",
+    # ansible-test units runs pytest with -n auto; without xdist it aborts.
+    "pytest-xdist>=3.5",
 ]
 dev = ["pytest>=8.0"]
 

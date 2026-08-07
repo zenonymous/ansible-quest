@@ -49,6 +49,10 @@ namespace, a version, a documented interface, and a company on the other side
 of the country running your code on purpose because they trust the number on
 it. Work that outlives the people who wrote it.
 
+Every extension point Ansible has — module, filter, lookup, inventory, callback,
+action — written, documented, unit-tested and shipped with a version number.
+The sticky note is in a frame in the kitchen.
+
 Gerald sent a postcard from a beach somewhere. It just says *"finally"*.
 
 **You've completed Ansible Quest.** 🎓

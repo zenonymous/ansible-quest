@@ -1,0 +1,398 @@
+id: act12-03
+act: 12
+n: 3
+title: "The Receipt"
+concept: "Writing a callback plugin: CallbackBase, the v2_ event hooks, CALLBACK_NEEDS_ENABLED, and options fed from ini or the environment"
+hosts: [web01, cache01]
+
+briefing: |
+  > **#ops-fires** — 13:15
+  >
+  > **carol:** Meridian's auditor has a new question and it's a fair one.
+  > "For any given change, show me which hosts it touched and which tasks
+  > reported a change." I can produce that for act 8's healing runs
+  > because we built an audit trail into the playbook. I cannot produce it
+  > for anything else.
+  >
+  > **dana:** because we wrote that audit trail by hand, into one
+  > playbook. It doesn't generalise. Every new playbook would need its own.
+  >
+  > **bob:** the terminal already prints all of it. `changed:`, `ok:`,
+  > every host, every task. it scrolls past and it's gone.
+  >
+  > **dana:** which is the clue. that output isn't the program talking —
+  > it's a **callback plugin**, watching events and choosing to print
+  > them. write another one and it can watch the same events and choose
+  > to write JSON instead.
+  >
+  > **carol:** so every run, every playbook, no changes to any of them?
+  >
+  > **dana:** every run. including the ones people write next year.
+
+  The information the auditor wants already flows past on every run.
+  Nobody is catching it.
+
+explainer: |
+  **The output you've watched for eleven acts is a plugin.** Ansible emits
+  events — play started, task started, host ok, host failed, stats — and
+  callback plugins subscribe. The default `stdout` callback formats them for
+  a terminal; `profile_tasks` (which you enabled back in act 7) times them.
+  Yours will write a receipt.
+
+  ```python
+  from ansible.plugins.callback import CallbackBase
+
+
+  class CallbackModule(CallbackBase):
+      CALLBACK_VERSION = 2.0
+      CALLBACK_TYPE = 'aggregate'
+      CALLBACK_NAME = 'nimbus.infra.receipt'
+      CALLBACK_NEEDS_ENABLED = True
+
+      def v2_runner_on_ok(self, result):
+          ...
+      def v2_playbook_on_stats(self, stats):
+          ...
+  ```
+
+  **The four class attributes matter:**
+
+  - `CALLBACK_TYPE` — `stdout` callbacks *replace* your terminal output and
+    only one can be active. `aggregate` (and `notification`) run *alongside*
+    it, which is what you want; getting this wrong silently steals the
+    console.
+  - `CALLBACK_NAME` must be the FQCN when the plugin lives in a collection.
+  - `CALLBACK_NEEDS_ENABLED = True` means it stays dormant until somebody
+    asks for it. A callback that activates itself the moment it's installed
+    is a plugin that surprises people.
+
+  **Hook names describe the event.** `v2_runner_on_ok`,
+  `v2_runner_on_failed`, `v2_runner_on_skipped`, `v2_playbook_on_task_start`,
+  `v2_playbook_on_stats`. The `result` object gives you
+  `result._host.get_name()`, `result.task_name` and `result._result` — the
+  same dictionary you see with `-vvv`. `v2_playbook_on_stats` fires once at
+  the end, which is where you write your file.
+
+  **Enabling it is configuration, not code:**
+
+  ```ini
+  callbacks_enabled = ansible.posix.profile_tasks, nimbus.infra.receipt
+  ```
+
+  Note that this is a *list* and our `ansible.cfg` already has an entry in
+  it. Replacing rather than appending is how you silently lose the task
+  timings you've had since act 7 — the same accumulate-don't-clobber rule
+  that has applied to that file since act 4.
+
+  **Options come from ini or the environment**, declared in `DOCUMENTATION`:
+
+  ```yaml
+  options:
+    receipt_path:
+      description: Where to write the receipt.
+      type: str
+      default: .nimbus-receipt.json
+      env:
+        - name: NIMBUS_RECEIPT_PATH
+      ini:
+        - section: callback_receipt
+          key: path
+  ```
+
+  Read them in `set_options` with `self.get_option('receipt_path')`. That
+  wiring is free once documented — which is the same bargain the inventory
+  plugin made in mission 1.
+
+  **What this buys that a playbook cannot.** An audit trail written *inside*
+  a playbook documents that playbook. A callback documents **every** run of
+  **every** playbook, including ones written after you leave, with no
+  cooperation from their authors. That's the difference between a habit and
+  a control, and it's why Carol will actually be able to answer the
+  auditor's question next year.
+
+objectives:
+  - "Write `collections/ansible_collections/nimbus/infra/plugins/callback/receipt.py` as an `aggregate` callback that needs enabling"
+  - "Record every task outcome: host, task name, and whether it changed — plus failures, flagged"
+  - "Write the whole thing as JSON at the end of the run, in `v2_playbook_on_stats`"
+  - "The path is an option: default `.nimbus-receipt.json`, overridable by the `NIMBUS_RECEIPT_PATH` environment variable and by an ini section"
+  - "Enable it in `ansible.cfg` **alongside** `ansible.posix.profile_tasks`, not instead of it"
+  - "`ansible-doc -t callback nimbus.infra.receipt` renders, and running `act12/receipt-demo.yml` produces a receipt naming both boxes"
+
+hints:
+  - "Start by making it print rather than write — a `self._display.display(...)` inside `v2_runner_on_ok` proves it's being called at all. Once events arrive, accumulate them on `self` and write the file in `v2_playbook_on_stats`. Enable it with `callbacks_enabled` and check with `ansible-doc -t callback nimbus.infra.receipt`."
+  - "If nothing happens, the plugin isn't enabled (`CALLBACK_NEEDS_ENABLED = True` means it must be listed) or `CALLBACK_NAME` isn't the full `nimbus.infra.receipt`. If your terminal output vanishes, `CALLBACK_TYPE` is `stdout` — it must be `aggregate`. If `get_option` raises, you're reading options before `set_options` has run; do it there or lazily."
+  - |
+    The shape:
+    ```python
+    def set_options(self, task_keys=None, var_options=None, direct=None):
+        super().set_options(task_keys=task_keys, var_options=var_options, direct=direct)
+        self.path = self.get_option('receipt_path')
+
+    def v2_runner_on_ok(self, result):
+        self._record(result, failed=False)
+
+    def v2_runner_on_failed(self, result, ignore_errors=False):
+        self._record(result, failed=True)
+
+    def v2_playbook_on_stats(self, stats):
+        with open(self.path, 'w') as handle:
+            json.dump({'tasks': self.records}, handle, indent=2, sort_keys=True)
+    ```
+
+checks:
+  - id: callback-is-documented
+    desc: "ansible-doc renders the callback"
+    type: local_command
+    cmd: "ansible-doc -t callback nimbus.infra.receipt"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "receipt"}
+    fail: "carol: `ansible-doc -t callback nimbus.infra.receipt` won't render. It belongs at plugins/callback/ in the collection with a DOCUMENTATION block — and its options need descriptions like every other plugin you've written."
+  - id: receipt-records-the-run
+    desc: "a run produces a receipt naming both boxes and the task"
+    type: local_command
+    cmd: |
+      rm -f .nimbus-receipt.json
+      ansible-playbook act12/receipt-demo.yml >/dev/null 2>&1
+      python3 - <<'EOF'
+      import json
+      d = json.load(open('.nimbus-receipt.json'))
+      tasks = d['tasks']
+      hosts = {t['host'] for t in tasks}
+      assert {'web01', 'cache01'} <= hosts, hosts
+      names = {t['task'] for t in tasks}
+      assert any('Receipt marker' in n for n in names), names
+      assert all('changed' in t for t in tasks), tasks[:2]
+      print('receipt ok')
+      EOF
+    timeout: 600
+    expect: {rc: 0, stdout_contains: "receipt ok"}
+    fail: "carol: after a run, .nimbus-receipt.json should list task records for both boxes, each with a task name and a changed flag. If the file never appears, the callback isn't enabled or isn't writing in v2_playbook_on_stats."
+  - id: failures-are-flagged
+    desc: "a failing task is recorded as failed"
+    type: local_command
+    cmd: |
+      rm -f .nimbus-receipt.json
+      ansible-playbook act12/receipt-fail.yml >/dev/null 2>&1
+      python3 - <<'EOF'
+      import json
+      d = json.load(open('.nimbus-receipt.json'))
+      bad = [t for t in d['tasks'] if t.get('failed')]
+      assert bad, d['tasks']
+      assert any('deliberately' in t['task'].lower() for t in bad), bad
+      print('failure recorded')
+      EOF
+    timeout: 600
+    expect: {rc: 0, stdout_contains: "failure recorded"}
+    fail: "carol: a failing task must appear in the receipt with failed set. An audit trail that only records successes is not an audit trail — hook v2_runner_on_failed as well as v2_runner_on_ok."
+  - id: path-is-configurable
+    desc: "the receipt path honours the environment variable"
+    type: local_command
+    cmd: "rm -f .alt-receipt.json && NIMBUS_RECEIPT_PATH=.alt-receipt.json ansible-playbook act12/receipt-demo.yml >/dev/null 2>&1; test -s .alt-receipt.json"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "dana: setting NIMBUS_RECEIPT_PATH should redirect the receipt. That wiring comes free from declaring `env:` under the option in DOCUMENTATION — if it's ignored, the option is being read from somewhere other than get_option."
+  - id: timings-still-enabled
+    desc: "enabling the receipt didn't displace profile_tasks"
+    type: local_command
+    cmd: "ansible-playbook act12/receipt-demo.yml 2>&1 | grep -q 'TASKS RECAP'"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "dana: the task timings from act 7 have disappeared, so `callbacks_enabled` was replaced rather than appended to. That file accumulates — same rule since act 4."
+  - id: demo-is-idempotent
+    desc: "the demo play re-runs clean"
+    type: playbook_idempotent
+    playbook: "act12/receipt-demo.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The receipt is a side effect of watching; the play it watches should still converge."
+
+solution: |
+  The callback is in this mission's autoplay block. The `ansible.cfg` change
+  is one line, appended:
+
+  ```ini
+  callbacks_enabled = ansible.posix.profile_tasks, nimbus.infra.receipt
+
+  [callback_receipt]
+  path = .nimbus-receipt.json
+  ```
+
+  ```bash
+  ansible-doc -t callback nimbus.infra.receipt
+  ansible-playbook act12/receipt-demo.yml && python3 -m json.tool .nimbus-receipt.json
+  NIMBUS_RECEIPT_PATH=/tmp/audit.json ansible-playbook act12/receipt-demo.yml
+  ```
+
+  **Commentary.** The plugin is about forty lines and it changed a property
+  of the whole repository: every playbook that has ever been written here,
+  and every one that will be, now produces a machine-readable record of what
+  it touched. None of them know about it. None of them had to be edited.
+
+  That's the thing worth taking from callbacks. Most of the automation you
+  write configures *systems*; a callback configures *Ansible itself*, which
+  means it applies uniformly and retroactively to work you didn't do. The
+  same hook points are how teams ship runs to Splunk, post failures to
+  Slack, or write compliance evidence to an artifact store — all without
+  touching a single playbook.
+
+  And note which half was the hard part. Subscribing to events took ten
+  lines. Deciding that failures belong in the receipt, that the path must be
+  configurable, and that it must run *alongside* the existing output rather
+  than replacing it — that's the design, and it's what separates a plugin
+  people keep from one they disable in a week.
+
+debrief: |
+  > **carol:** I ran a playbook from act 3. one of the first things this
+  > company ever automated. it produced a receipt. nobody has touched that
+  > file in months.
+  >
+  > **dana:** that's the property. it isn't opt-in per playbook, it's
+  > opt-in per *installation*.
+  >
+  > **bob:** I set NIMBUS_RECEIPT_PATH in the nightly cron and now the
+  > night shift writes its own evidence next to the night report.
+  >
+  > **carol:** the auditor's question is answerable for every run we have
+  > ever made from now on. I've stopped writing "we would have to
+  > reconstruct that from logs" in questionnaires.
+  >
+  > **sam:** I set CALLBACK_TYPE to stdout by mistake first and all the
+  > normal output disappeared. that was a strange thirty seconds.
+
+  What you learned: `CallbackBase` and the `v2_` event hooks, why
+  `CALLBACK_TYPE` decides whether you supplement or replace the console,
+  `CALLBACK_NEEDS_ENABLED` as good manners, options wired to ini and
+  environment for free, and why a callback is a control where an in-playbook
+  audit trail is only a habit.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      roles_path = roles
+      collections_path = collections
+      vault_password_file = .vault_pass
+      fact_caching = jsonfile
+      fact_caching_connection = .facts_cache
+      library = library
+      forks = 15
+      callbacks_enabled = ansible.posix.profile_tasks, nimbus.infra.receipt
+
+      [callback_receipt]
+      path = .nimbus-receipt.json
+
+      [ssh_connection]
+      pipelining = True
+    collections/ansible_collections/nimbus/infra/plugins/callback/receipt.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: receipt
+      version_added: "1.3.0"
+      type: aggregate
+      short_description: Write a JSON receipt of everything a run touched
+      description:
+        - Records every task outcome — host, task name, whether it changed and
+          whether it failed — and writes them as JSON when the run ends.
+        - Applies to every playbook without any change to the playbooks themselves.
+      options:
+        receipt_path:
+          description: Where to write the receipt.
+          type: str
+          default: .nimbus-receipt.json
+          env:
+            - name: NIMBUS_RECEIPT_PATH
+          ini:
+            - section: callback_receipt
+              key: path
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      # ansible.cfg
+      # callbacks_enabled = ansible.posix.profile_tasks, nimbus.infra.receipt
+      """
+
+      import json
+
+      from ansible.plugins.callback import CallbackBase
+
+
+      class CallbackModule(CallbackBase):
+          """Write a machine-readable receipt of every run."""
+
+          CALLBACK_VERSION = 2.0
+          CALLBACK_TYPE = "aggregate"
+          CALLBACK_NAME = "nimbus.infra.receipt"
+          CALLBACK_NEEDS_ENABLED = True
+
+          def __init__(self):
+              super(CallbackModule, self).__init__()
+              self.records = []
+              self.path = ".nimbus-receipt.json"
+
+          def set_options(self, task_keys=None, var_options=None, direct=None):
+              super(CallbackModule, self).set_options(
+                  task_keys=task_keys, var_options=var_options, direct=direct)
+              self.path = self.get_option("receipt_path")
+
+          def _record(self, result, failed):
+              self.records.append({
+                  "host": result._host.get_name(),
+                  "task": result.task_name or "",
+                  "changed": bool(result._result.get("changed", False)),
+                  "failed": failed,
+              })
+
+          def v2_runner_on_ok(self, result):
+              self._record(result, False)
+
+          def v2_runner_on_failed(self, result, ignore_errors=False):
+              self._record(result, True)
+
+          def v2_playbook_on_stats(self, stats):
+              payload = {
+                  "tasks": self.records,
+                  "changed_hosts": sorted({r["host"] for r in self.records if r["changed"]}),
+                  "failed_hosts": sorted({r["host"] for r in self.records if r["failed"]}),
+              }
+              with open(self.path, "w") as handle:
+                  json.dump(payload, handle, indent=2, sort_keys=True)
+    act12/receipt-demo.yml: |
+      ---
+      - name: A perfectly ordinary play, which now writes its own receipt
+        hosts: web01,cache01
+        become: true
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Receipt marker
+            ansible.builtin.copy:
+              dest: /etc/nimbus/receipt-demo.txt
+              mode: "0644"
+              content: |
+                demo=yes
+    act12/receipt-fail.yml: |
+      ---
+      - name: A play with a failure the auditor should still see
+        hosts: web01
+        gather_facts: false
+        tasks:
+          - name: This task deliberately fails
+            ansible.builtin.command: /bin/false
+            changed_when: false
+            ignore_errors: true
+  commands:
+    - "ansible-playbook act12/receipt-demo.yml"

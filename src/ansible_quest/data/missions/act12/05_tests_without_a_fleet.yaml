@@ -1,0 +1,290 @@
+id: act12-05
+act: 12
+n: 5
+title: "Tests That Don't Need a Fleet"
+concept: "ansible-test units: pytest against your plugins, importing through ansible_collections, and catching in milliseconds what a fleet test would never see"
+hosts: [web01]
+
+briefing: |
+  > **#ops-fires** — 11:05
+  >
+  > **sam:** I keep thinking about the `bytes_human` bug. the one where a
+  > huge value returned nothing and rendered an empty string.
+  >
+  > **carol:** the one the linter uncovered by accident.
+  >
+  > **sam:** right. and we only found it because a style rule made the
+  > code readable enough to spot. that's luck. what would have found it on
+  > purpose?
+  >
+  > **dana:** a test that calls the function with a huge number and looks
+  > at what comes back. it would have taken a millisecond and no servers
+  > at all.
+  >
+  > **bob:** we have molecule for roles and the whole fleet for
+  > playbooks. isn't that covered?
+  >
+  > **dana:** those tell you the *system* works. neither of them will ever
+  > hand `bytes_human` a petabyte, because no server in this building has
+  > one. edge cases live in unit tests — they're the only place you can
+  > afford to be paranoid.
+
+  The bug that hid behind formatting would have been caught by three lines
+  of pytest. Write the three lines.
+
+explainer: |
+  **`ansible-test units` runs pytest inside your collection.** Tests live
+  under `tests/unit/`, mirroring the plugin layout:
+
+  ```
+  tests/unit/plugins/filter/test_to_ini.py
+  tests/unit/plugins/filter/test_bytes_human.py
+  ```
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra
+  ansible-test units --python 3.13
+  ```
+
+  **Import through the collection path.** Your plugin is a module inside the
+  `ansible_collections` namespace, so that's how a test reaches it:
+
+  ```python
+  from ansible_collections.nimbus.infra.plugins.filter.to_ini import to_ini
+  ```
+
+  This is the other reason the `ansible_collections/<namespace>/<name>/`
+  layout is mandatory — it isn't just how Ansible finds your code, it's how
+  Python does.
+
+  **Test the function, not the framework.** Filters and lookups are ordinary
+  callables; you don't need a fleet, an inventory or a playbook:
+
+  ```python
+  def test_to_ini_sorts_keys():
+      assert to_ini({"b": 2, "a": 1}) == "a=1\nb=2"
+
+
+  def test_to_ini_rejects_a_string():
+      with pytest.raises(AnsibleFilterError):
+          to_ini("not a mapping")
+  ```
+
+  That second one matters as much as the first. You wrote an error path in
+  act 11; nothing has ever executed it. Untested error handling is a
+  reasonable guess about what happens when things go wrong.
+
+  **What unit tests catch that nothing else can.** Your fleet has three
+  boxes with sensible amounts of memory, so an end-to-end run will never
+  hand `bytes_human` a petabyte, a zero, or a negative. A unit test hands it
+  all three in under a millisecond. The layers don't compete:
+
+  | layer | answers | costs |
+  |---|---|---|
+  | unit | does this function handle its inputs? | milliseconds |
+  | molecule | does this role converge on a real OS? | seconds |
+  | `e2e` / autoplay | does the whole system work? | minutes |
+
+  A bug reachable at the unit level should be caught there, because that's
+  the layer where you can afford to test the absurd.
+
+  **A test suite that can't fail is decoration.** The honest way to check
+  your tests is to break the code on purpose and confirm they notice —
+  delete the `sorted()` from `to_ini` and see whether anything goes red. If
+  nothing does, you have tests that assert the implementation exists rather
+  than that it's correct.
+
+objectives:
+  - "`tests/unit/plugins/filter/test_to_ini.py`: assert the output is sorted by key, and that a non-mapping raises `AnsibleFilterError`"
+  - "`tests/unit/plugins/filter/test_bytes_human.py`: assert `5242880` renders `5.0 MiB`, and that an enormous value still returns a **string** — the act 11 bug, pinned down"
+  - "Import the plugins through `ansible_collections.nimbus.infra.plugins.…`"
+  - "`ansible-test units --python 3.13`, run from the collection root, passes with at least five tests"
+  - "The suite must genuinely fail if `to_ini` stops sorting — tests that can't fail aren't tests"
+  - "`ansible-test sanity` stays green, including on the new test files"
+
+hints:
+  - "Create `tests/unit/plugins/filter/` inside the collection and run `ansible-test units --python 3.13` from the collection root. It runs pytest for you — no configuration needed, but it does need `pytest-xdist` installed, which `setup.sh` now handles."
+  - "If the import fails, use the full path — `from ansible_collections.nimbus.infra.plugins.filter.to_ini import to_ini` — and check you're running from the collection root. Use `pytest.raises(AnsibleFilterError)` for the error-path test. For the huge-value case, `1024 ** 6` is a good number: it's past the last unit in your table, which is exactly where the old bug lived."
+  - |
+    The test that would have caught it:
+    ```python
+    def test_enormous_values_still_return_a_string():
+        result = bytes_human(1024 ** 6)
+        assert isinstance(result, str) and result, "huge values must not render as nothing"
+    ```
+
+checks:
+  - id: units-pass
+    desc: "ansible-test units is green"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "dana: `ansible-test units --python 3.13` doesn't pass from the collection root. If it aborts complaining about `-n`, pytest-xdist is missing — re-run ./setup.sh. If the import fails, the path is ansible_collections.nimbus.infra.plugins.filter.<name>."
+  - id: enough-tests-to-mean-something
+    desc: "the suite has real coverage, not one token test"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13 2>&1 | grep -qE '([5-9]|[1-9][0-9]+) passed'"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: at least five tests, please — sorted output, the error path, the 5 MiB case, the enormous-value case, and whatever else you thought of. One test per plugin is a gesture, not a suite."
+  - id: both-filters-covered
+    desc: "there are unit tests for both filters"
+    type: local_command
+    cmd: "test -f collections/ansible_collections/nimbus/infra/tests/unit/plugins/filter/test_to_ini.py && test -f collections/ansible_collections/nimbus/infra/tests/unit/plugins/filter/test_bytes_human.py"
+    expect: {rc: 0}
+    fail: "dana: both filters need a test file under tests/unit/plugins/filter/. The layout mirrors the plugins so a reader can find the tests for a thing by looking where the thing is."
+  - id: tests-actually-fail-when-code-breaks
+    desc: "breaking to_ini's sorting turns the suite red"
+    type: local_command
+    cmd: |
+      cd collections/ansible_collections/nimbus/infra
+      cp plugins/filter/to_ini.py /tmp/nimbus-to-ini.bak
+      trap 'cp /tmp/nimbus-to-ini.bak plugins/filter/to_ini.py' EXIT
+      python3 - <<'EOF'
+      import pathlib
+      p = pathlib.Path('plugins/filter/to_ini.py')
+      s = p.read_text()
+      assert 'sorted(mapping)' in s, 'expected sorted(mapping) in to_ini'
+      p.write_text(s.replace('sorted(mapping)', 'list(mapping)'))
+      EOF
+      ! ansible-test units --python 3.13 >/dev/null 2>&1
+    timeout: 900
+    expect: {rc: 0}
+    fail: "dana: I removed the `sorted()` from to_ini and your test suite stayed green. That means nothing in it asserts the ordering — which was the whole reason the filter exists. A test that passes whatever the code does is decoration."
+  - id: sanity-still-green
+    desc: "the new test files don't break sanity"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: sanity now fails, and test files are held to the same standard as everything else in the collection — they ship in the tarball too."
+
+solution: |
+  `tests/unit/plugins/filter/test_to_ini.py` and `test_bytes_human.py` are in
+  this mission's autoplay block. The shape:
+
+  ```python
+  import pytest
+  from ansible.errors import AnsibleFilterError
+  from ansible_collections.nimbus.infra.plugins.filter.to_ini import to_ini
+
+
+  def test_sorts_keys():
+      assert to_ini({"b": 2, "a": 1}) == "a=1\nb=2"
+
+
+  def test_rejects_non_mapping():
+      with pytest.raises(AnsibleFilterError):
+          to_ini("not a mapping")
+  ```
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra
+  ansible-test units --python 3.13
+  ```
+
+  **Commentary.** Look at the enormous-value test. It asserts that a
+  function returns *a non-empty string* — which sounds like testing nothing,
+  and is precisely the assertion that would have caught a bug that shipped,
+  passed lint, passed a fleet run, rendered an empty value into a config
+  file and told nobody. The most valuable tests are frequently the dullest.
+
+  And note what the mutation check is really asking. It isn't "do you have
+  tests", it's "do your tests fail when the code is wrong" — the only
+  question that matters about a suite. Deleting `sorted()` from `to_ini`
+  leaves a function that still returns plausible-looking output, still
+  passes sanity, still renders a config file. If the suite stays green
+  through that, it's measuring the wrong thing, and you'd find out the day a
+  dict changed insertion order and every box reported `changed`.
+
+  Three layers, three questions. Unit tests ask whether a function handles
+  its inputs — including the ones no server in your building will ever
+  produce.
+
+debrief: |
+  > **sam:** I wrote the petabyte test first, on purpose, before anything
+  > else. it passed immediately, which felt anticlimactic.
+  >
+  > **dana:** it passed because you already fixed the bug in act 11. now
+  > it can never come back without something going red. that's what a
+  > regression test is — a memory of a mistake.
+  >
+  > **carol:** and the mutation check. I removed the sorting myself to
+  > watch it fail. it failed. I have never enjoyed a red test more.
+  >
+  > **bob:** units, sanity, lint, molecule, and the fleet. five layers.
+  >
+  > **dana:** and each one catches something the others can't. one thing
+  > left: put a number on it and hand it over.
+
+  What you learned: `ansible-test units` and the `tests/unit/` layout,
+  importing through `ansible_collections.…`, testing plugins as ordinary
+  callables, `pytest.raises` for error paths you'd otherwise never execute,
+  where unit tests fit against molecule and end-to-end runs, and the
+  mutation question — would this suite notice if the code were wrong?
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/tests/unit/plugins/filter/test_to_ini.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      import pytest
+
+      from ansible.errors import AnsibleFilterError
+      from ansible_collections.nimbus.infra.plugins.filter.to_ini import to_ini
+
+
+      def test_renders_key_value_pairs():
+          assert to_ini({"port": 9911}) == "port=9911"
+
+
+      def test_sorts_by_key_regardless_of_insertion_order():
+          assert to_ini({"b": 2, "a": 1}) == "a=1\nb=2"
+          assert to_ini({"a": 1, "b": 2}) == "a=1\nb=2"
+
+
+      def test_empty_mapping_renders_empty():
+          assert to_ini({}) == ""
+
+
+      def test_rejects_a_string():
+          with pytest.raises(AnsibleFilterError):
+              to_ini("not a mapping")
+    collections/ansible_collections/nimbus/infra/tests/unit/plugins/filter/test_bytes_human.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      import pytest
+
+      from ansible.errors import AnsibleFilterError
+      from ansible_collections.nimbus.infra.plugins.filter.bytes_human import bytes_human
+
+
+      def test_megabytes():
+          assert bytes_human(5242880) == "5.0 MiB"
+
+
+      def test_small_values_stay_bytes():
+          assert bytes_human(12) == "12.0 B"
+
+
+      def test_enormous_values_still_return_a_string():
+          # The act 11 bug: values past the last unit fell off the end of the
+          # loop and returned None, which rendered as an empty string.
+          result = bytes_human(1024 ** 6)
+          assert isinstance(result, str) and result
+
+
+      def test_rejects_nonsense():
+          with pytest.raises(AnsibleFilterError):
+              bytes_human("banana")
+  commands:
+    - "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13"
