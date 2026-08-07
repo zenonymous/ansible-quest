@@ -1,0 +1,289 @@
+id: act11-04
+act: 11
+n: 4
+title: "Version It"
+concept: "Distribution: semantic versioning in galaxy.yml, building a tarball, installing it somewhere clean, and pinning it in requirements.yml"
+hosts: [web01]
+
+briefing: |
+  > **#ops-fires** — 09:50
+  >
+  > **priya:** Meridian's platform lead asked me one question this morning
+  > and I couldn't answer it. "What version are we depending on?"
+  >
+  > **carol:** we told them 1.0.0. that was true when it contained one
+  > role. it now also contains a filter and a lookup, and it's still
+  > called 1.0.0, which means their pin is meaningless — they'd get
+  > different code from the same version string.
+  >
+  > **dana:** that's the actual sin. not "we forgot to bump". shipping
+  > two different things under one version number is how you make a
+  > dependency untrustworthy, and once it's untrustworthy nobody upgrades
+  > anything ever again.
+  >
+  > **bob:** and how do they even get it? right now the only way to
+  > install our collection is to have our workspace checked out.
+  >
+  > **dana:** so today it becomes an artifact. build it, install it
+  > somewhere that isn't our repo, and prove it works from there — with
+  > our source directory nowhere in the picture.
+
+  A version string is a promise about contents. Make the promise true,
+  then package it so somebody else can hold you to it.
+
+explainer: |
+  **Semantic versioning, the three-line version.** Given `MAJOR.MINOR.PATCH`:
+
+  - **PATCH** — a bug fix; existing usage keeps working identically.
+  - **MINOR** — something *added*; existing usage keeps working.
+  - **MAJOR** — something removed or changed incompatibly; existing usage
+    may break.
+
+  Since 1.0.0 you added a filter and a lookup and removed nothing, so the
+  honest next number is **1.1.0**. This isn't bureaucracy: a consumer who
+  pins `>=1.0.0,<2.0.0` is saying "give me fixes and features, never
+  surprises", and that sentence only means something if you version
+  truthfully.
+
+  **Building produces an artifact.**
+
+  ```bash
+  ansible-galaxy collection build collections/ansible_collections/nimbus/infra \
+      --output-path dist --force
+  # -> dist/nimbus-infra-1.1.0.tar.gz
+  ```
+
+  The filename comes from `galaxy.yml`, which is the first way a wrong
+  version bites you. `build_ignore` in the manifest keeps junk out of the
+  tarball — test fixtures, `.git`, scratch files. What ships is what the
+  consumer gets; nothing else.
+
+  **Installing puts it somewhere Ansible looks.**
+
+  ```bash
+  ansible-galaxy collection install dist/nimbus-infra-1.1.0.tar.gz -p dist/installed --force
+  ```
+
+  `-p` chooses the destination; with no `-p` it goes to
+  `~/.ansible/collections`. Installing to a scratch directory is how you
+  test the *artifact* rather than your source tree — and that distinction
+  matters, because a collection that only works from your workspace is a
+  collection that works exactly once, for you.
+
+  **Prove it from the outside:**
+
+  ```bash
+  ANSIBLE_COLLECTIONS_PATH=$PWD/dist/installed ansible-playbook act11/consume.yml
+  ```
+
+  That environment variable replaces the search path, so if the playbook
+  still finds `nimbus.infra`, it found the *installed copy*. A green run
+  here means a stranger with the tarball gets the same result you do.
+
+  **`requirements.yml` is the consumer's side of the contract.** You've
+  installed other people's collections from it since act 4; now yours goes
+  in the same file, with a range:
+
+  ```yaml
+  collections:
+    - name: community.general
+    - name: nimbus.infra
+      version: ">=1.1.0,<2.0.0"
+  ```
+
+  `ansible-galaxy collection install -r requirements.yml` then reproduces the
+  environment. Pin ranges rather than exact versions unless you have a
+  reason — an exact pin means you never get a security fix without a commit,
+  and a missing pin means you get a major version by accident on a Tuesday.
+
+objectives:
+  - "Bump `galaxy.yml` to `1.1.0` — a minor bump, because you added a filter and a lookup and removed nothing"
+  - "Build the collection into `dist/`, producing `dist/nimbus-infra-1.1.0.tar.gz`"
+  - "Install that tarball into `dist/installed/` — a location that is not your source tree"
+  - "`~/nimbus/act11/consume.yml` renders `/etc/nimbus/packaged.conf` using the collection's filter, and must work when run against **only** the installed copy"
+  - "Add `nimbus.infra` to `requirements.yml` with a range that accepts 1.1.x but not 2.0.0 — keeping the collections already listed there"
+  - "Re-running changes nothing"
+
+hints:
+  - "Three commands: `ansible-galaxy collection build … --output-path dist --force`, then `ansible-galaxy collection install dist/nimbus-infra-1.1.0.tar.gz -p dist/installed --force`, then run the playbook with `ANSIBLE_COLLECTIONS_PATH=$PWD/dist/installed` in front of it."
+  - "If the tarball has the wrong name, galaxy.yml still says 1.0.0 — the filename is generated from the manifest. If the playbook fails with 'couldn't resolve module/action' under ANSIBLE_COLLECTIONS_PATH, the install went somewhere else: `-p dist/installed` puts it at dist/installed/ansible_collections/nimbus/infra. Remember requirements.yml already lists two collections and both are still needed."
+  - |
+    The consumer entry in `requirements.yml`:
+    ```yaml
+    collections:
+      - name: community.general
+      - name: community.docker
+      - name: nimbus.infra
+        version: ">=1.1.0,<2.0.0"
+    ```
+
+checks:
+  - id: version-was-bumped
+    desc: "galaxy.yml declares 1.1.0"
+    type: local_command
+    cmd: "python3 -c \"import yaml; v=yaml.safe_load(open('collections/ansible_collections/nimbus/infra/galaxy.yml'))['version']; assert str(v)=='1.1.0', v; print('version ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "version ok"}
+    fail: "carol: galaxy.yml should say 1.1.0. You added a filter and a lookup since 1.0.0 and removed nothing — that's a minor bump. Shipping new contents under the old number is what makes a pin worthless."
+  - id: artifact-was-built
+    desc: "the built tarball exists and is named from the manifest"
+    type: local_command
+    cmd: "test -f dist/nimbus-infra-1.1.0.tar.gz"
+    expect: {rc: 0}
+    fail: "bob: there's no dist/nimbus-infra-1.1.0.tar.gz. `ansible-galaxy collection build … --output-path dist` produces it, and the filename comes straight from galaxy.yml — a wrong name means a wrong version."
+  - id: installs-somewhere-clean
+    desc: "the artifact installs into a directory that isn't the source tree"
+    type: local_command
+    cmd: "test -f dist/installed/ansible_collections/nimbus/infra/MANIFEST.json"
+    expect: {rc: 0}
+    fail: "dana: nothing is installed at dist/installed/ansible_collections/nimbus/infra. Install with `-p dist/installed` — testing the artifact somewhere clean is the only way to know it isn't quietly depending on your workspace."
+  - id: works-from-the-artifact-alone
+    desc: "the collection functions with only the installed copy on the path"
+    type: local_command
+    cmd: "ANSIBLE_COLLECTIONS_PATH=$PWD/dist/installed ansible localhost -c local -m debug -a \"msg={{ {'b': 2, 'a': 1} | nimbus.infra.to_ini }}\" 2>&1 | tr -d ' \\n' | grep -q 'a=1\\\\nb=2'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: with the search path pointed at the installed copy only, the filter isn't found (or renders wrong). That's the test that matters — a consumer has the tarball and nothing else."
+  - id: packaged-config-on-the-box
+    desc: "a real box is configured by a playbook using the packaged collection"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/packaged.conf
+    patterns: ["^source=packaged$", "^version=1.1.0$"]
+    fail: "bob: web01 has no /etc/nimbus/packaged.conf from the packaged run. The point is end-to-end: build, install elsewhere, and configure a real server from the artifact."
+  - id: pinned-for-consumers
+    desc: "requirements.yml pins nimbus.infra to a 1.x range"
+    type: local_command
+    cmd: "python3 -c \"import yaml; c=yaml.safe_load(open('requirements.yml'))['collections']; names={ (x['name'] if isinstance(x,dict) else x) for x in c }; assert {'community.general','community.docker'} <= names, names; e=[x for x in c if isinstance(x,dict) and x.get('name')=='nimbus.infra']; assert e and '1.1' in str(e[0].get('version')) and '2.0' in str(e[0].get('version')), e; print('pinned ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "pinned ok"}
+    fail: "carol: requirements.yml must pin nimbus.infra to a range accepting 1.1.x and excluding 2.0.0 — and it must still list community.general and community.docker, which our roles depend on. Adding an entry, not replacing the file."
+  - id: consume-is-idempotent
+    desc: "the packaged run re-runs clean"
+    type: playbook_idempotent
+    playbook: "act11/consume.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Packaging changes where the code lives, not what it does — the rendered file is the same bytes every time."
+
+solution: |
+  Bump `collections/ansible_collections/nimbus/infra/galaxy.yml` to `version: 1.1.0`, then:
+
+  ```bash
+  ansible-galaxy collection build collections/ansible_collections/nimbus/infra \
+      --output-path dist --force
+  ansible-galaxy collection install dist/nimbus-infra-1.1.0.tar.gz -p dist/installed --force
+  ANSIBLE_COLLECTIONS_PATH=$PWD/dist/installed ansible-playbook act11/consume.yml
+  ```
+
+  `~/nimbus/act11/consume.yml`:
+  ```yaml
+  ---
+  - name: Configure from the packaged collection
+    hosts: web01
+    become: true
+    vars:
+      packaged_settings:
+        source: packaged
+        version: 1.1.0
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Render with the packaged filter
+        ansible.builtin.copy:
+          dest: /etc/nimbus/packaged.conf
+          mode: "0644"
+          content: "{{ packaged_settings | nimbus.infra.to_ini }}\n"
+  ```
+
+  …and `requirements.yml` gains the pin shown in the hints.
+
+  **Commentary.** The command worth dwelling on is the one with
+  `ANSIBLE_COLLECTIONS_PATH` in front of it. Up to that point everything
+  worked because your source tree was on the search path — which proves
+  nothing about anyone else's machine. Pointing Ansible at *only* the
+  installed artifact is the moment the collection stops being a directory
+  you happen to have and becomes something you can hand over.
+
+  And the version bump is not paperwork. `1.0.0` described a collection with
+  one role in it; the same string now describing a collection with a filter
+  and a lookup means Meridian's pin is a lie in both directions — they can't
+  reproduce what they tested, and you can't tell them what they're running.
+  Version numbers are the only part of a dependency a consumer can actually
+  hold you to, which is exactly why they have to be boring and true.
+
+debrief: |
+  > **carol:** 1.1.0, built, installed somewhere that isn't our repo, and
+  > it configured a real box from there. I've sent Meridian the range to
+  > pin.
+  >
+  > **priya:** and when we change something they depend on?
+  >
+  > **dana:** minor if we add, major if we break. and if we ever ship a
+  > major, they don't get it until they ask for it. that's the deal.
+  >
+  > **bob:** the tarball is 12 kilobytes. six years of Silverpine's
+  > institutional knowledge is 12 kilobytes and a version number.
+  >
+  > **sam:** is it… allowed to be this small?
+  >
+  > **carol:** it's allowed to be correct. next question is whether it's
+  > correct, and I'd like a machine to answer that one rather than us.
+
+  What you learned: semantic versioning as a promise about contents,
+  `ansible-galaxy collection build` and the manifest-derived filename,
+  installing to a clean path with `-p`, proving an artifact works via
+  `ANSIBLE_COLLECTIONS_PATH`, and pinning ranges in `requirements.yml`.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/galaxy.yml: |
+      ---
+      namespace: nimbus
+      name: infra
+      version: 1.1.0
+      readme: README.md
+      authors:
+        - Nimbus Labs ops
+      description: Nimbus Labs infrastructure roles and plugins.
+      license_file: LICENSE
+      tags: [infrastructure, linux]
+      repository: https://example.invalid/nimbus/infra
+      build_ignore:
+        - .git
+        - tests/output
+    requirements.yml: |
+      ---
+      collections:
+        - name: community.general
+        - name: community.docker
+        - name: nimbus.infra
+          version: ">=1.1.0,<2.0.0"
+    act11/consume.yml: |
+      ---
+      - name: Configure from the packaged collection
+        hosts: web01
+        become: true
+        vars:
+          packaged_settings:
+            source: packaged
+            version: 1.1.0
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Render with the packaged filter
+            ansible.builtin.copy:
+              dest: /etc/nimbus/packaged.conf
+              mode: "0644"
+              content: "{{ packaged_settings | nimbus.infra.to_ini }}\n"
+  commands:
+    - "ansible-galaxy collection build collections/ansible_collections/nimbus/infra --output-path dist --force"
+    - "ansible-galaxy collection install dist/nimbus-infra-1.1.0.tar.gz -p dist/installed --force"
+    - "ANSIBLE_COLLECTIONS_PATH=$PWD/dist/installed ansible-playbook act11/consume.yml"

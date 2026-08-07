@@ -1,0 +1,359 @@
+id: act11-06
+act: 11
+n: 6
+title: "The Handover Package"
+concept: "Capstone: build, install into a clean room, and configure the fleet using only the artifact — role, filter and lookup, with the source tree off the path"
+hosts: [web01, cache01, db02]
+
+briefing: |
+  > **#ops-fires** — friday, 15:30
+  >
+  > **priya:** everything so far has worked on machines that have our
+  > repository on them. I want to see it work on one that doesn't.
+  >
+  > **dana:** so: a clean room. build the artifact, install it into a
+  > directory that contains nothing else, point Ansible at *only* that
+  > directory, and configure the estate. our source tree isn't on the
+  > path. if anything reaches back into it, the run fails and we find out
+  > now instead of Meridian finding out in a fortnight.
+  >
+  > **carol:** and the version has to be honest. we added a third filter
+  > since 1.1.0. that's another minor bump, and I'd like the number to be
+  > right on the artifact we're actually handing over.
+  >
+  > **bob:** what goes in the README?
+  >
+  > **dana:** how to install it and what's inside. one command and three
+  > names. if it needs more than that, we haven't finished.
+  >
+  > **priya:** and then we're done. genuinely done — that's the last
+  > thing on the list I wrote in January.
+
+  Build it, install it somewhere that knows nothing about you, and
+  configure real servers from it. Nothing on the path but the artifact.
+
+explainer: |
+  **A clean room is the only honest test of a package.** Everything in this
+  act has worked so far because your workspace was on the collection search
+  path. That proves the code runs; it proves nothing about whether the
+  *artifact* is complete. Files you forgot to include, a plugin importing
+  something that only exists in your tree, a role referencing a template
+  that never made it into the tarball — all of them pass locally and fail
+  for the first person who installs it.
+
+  ```bash
+  ansible-galaxy collection build collections/ansible_collections/nimbus/infra \
+      --output-path dist --force
+  ansible-galaxy collection install dist/nimbus-infra-1.2.0.tar.gz -p dist/consumer --force
+  ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer ansible-playbook act11/handover.yml
+  ```
+
+  `ANSIBLE_COLLECTIONS_PATH` *replaces* the search path — so during that run
+  `collections/` in your repo may as well not exist. Anything the playbook
+  resolves, it resolved out of the tarball.
+
+  **Version the artifact you're handing over.** You added `bytes_human`
+  since 1.1.0 and removed nothing, so this is **1.2.0**. The number on the
+  tarball is the only thing a consumer can point at when something breaks;
+  it needs to correspond to a specific set of contents and nothing else.
+
+  **Publishing, in one paragraph.** In the real world the next step is
+  `ansible-galaxy collection publish dist/nimbus-infra-1.2.0.tar.gz --api-key …`
+  to Galaxy or a private Automation Hub, after which
+  `ansible-galaxy collection install -r requirements.yml` resolves your pin
+  from that server the same way it resolves `community.general`. There's no
+  server in this lab, so the tarball *is* the distribution channel — which
+  is exactly how internal collections travel in plenty of real companies
+  too, via an artifact store rather than a Galaxy instance.
+
+  **What the README owes its reader.** How to install it, what's inside, and
+  what version it is. Nothing else. A collection whose README explains its
+  internal design and not its installation has been written for its author.
+
+  **What you've actually built across this act.** A role that used to be a
+  directory, a filter that used to be nine copy-pasted templates, a lookup
+  that used to be four Jinja expressions, a version number that means
+  something, and a gate that an outside team recognises. That's the
+  difference between automation that works *here* and automation somebody
+  else can depend on — which is the last thing separating a good ops team
+  from a platform.
+
+objectives:
+  - "Bump the collection to `1.2.0` — a third filter arrived since 1.1.0"
+  - "Build the artifact and install it into `dist/consumer/`, a directory containing nothing else"
+  - "`~/nimbus/act11/handover.yml` configures the fleet using the collection's **role**, **filter** and **lookup** together"
+  - "It must run with `ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer` — your source tree off the path entirely"
+  - "Every box gets its MOTD (role) and a packaged provenance file (filter); estate boxes also get a roster (lookup); web01 gets a size line (`bytes_human`)"
+  - "The collection's `README.md` documents the install command, the version, and the three plugin names"
+  - "`ansible-test sanity` passes, `ansible-lint act11/handover.yml` is silent, and a second run reports `changed=0`"
+
+hints:
+  - "Same three commands as mission 4, with `dist/consumer` as the destination and 1.2.0 as the version. Prove the clean room really is clean: `ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer ansible-doc -t filter nimbus.infra.to_ini` should still work, because it's coming out of the tarball."
+  - "If the run fails only under `ANSIBLE_COLLECTIONS_PATH`, something didn't make it into the tarball — check `build_ignore` in galaxy.yml isn't excluding it, and remember the tarball is rebuilt only when you re-run `build`. Stale artifact is the classic: bump the version, forget to rebuild, and install last week's code."
+  - |
+    One play can use all three. Roles run before tasks:
+    ```yaml
+    - name: Configure the estate from the packaged collection
+      hosts: all
+      become: true
+      vars:
+        estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+      roles:
+        - nimbus.infra.nimbus_motd
+      tasks:
+        - name: Packaged provenance
+          ansible.builtin.copy:
+            dest: /etc/nimbus/packaged-handover.conf
+            mode: "0644"
+            content: "{{ {'collection': 'nimbus.infra', 'version': '1.2.0'} | nimbus.infra.to_ini }}\n"
+    ```
+
+checks:
+  - id: artifact-is-versioned
+    desc: "the collection and its tarball are at 1.2.0"
+    type: local_command
+    cmd: "python3 -c \"import yaml; v=str(yaml.safe_load(open('collections/ansible_collections/nimbus/infra/galaxy.yml'))['version']); assert v=='1.2.0', v\" && test -f dist/nimbus-infra-1.2.0.tar.gz"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "carol: galaxy.yml should say 1.2.0 and dist/ should hold the matching tarball. A third filter arrived since 1.1.0 — additive, so a minor bump — and the artifact has to be rebuilt after the bump, not before."
+  - id: clean-room-install
+    desc: "the artifact is installed into a directory of its own"
+    type: local_command
+    cmd: "test -f dist/consumer/ansible_collections/nimbus/infra/MANIFEST.json && test ! -d dist/consumer/ansible_collections/community"
+    expect: {rc: 0}
+    fail: "dana: dist/consumer should contain the installed nimbus.infra and nothing else — that's what makes it a clean room. Install with `-p dist/consumer`."
+  - id: works-with-source-tree-off-the-path
+    desc: "the collection resolves from the artifact alone"
+    type: local_command
+    cmd: "ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer ansible-doc -t lookup nimbus.infra.estate"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "estate"}
+    fail: "dana: with the search path pointed only at dist/consumer, the lookup isn't found. Either the install didn't land there or the plugin never made it into the tarball — check build_ignore."
+  - id: role-ran-from-the-package
+    desc: "every box has its MOTD, applied by the packaged role"
+    type: file_contains
+    hosts: [all]
+    path: /etc/motd
+    patterns: ["Nimbus"]
+    fail: "bob: a box is missing its MOTD, so the packaged role didn't run there. The role travels inside the tarball — if it resolved locally but not from the clean room, it isn't in the artifact."
+  - id: filter-ran-from-the-package
+    desc: "the provenance file was rendered by the packaged filter"
+    type: file_contains
+    hosts: [all]
+    path: /etc/nimbus/packaged-handover.conf
+    patterns: ["^collection=nimbus.infra$", "^version=1.2.0$"]
+    fail: "dana: /etc/nimbus/packaged-handover.conf should carry collection=nimbus.infra and version=1.2.0, sorted, rendered by to_ini out of the installed collection."
+  - id: lookup-ran-from-the-package
+    desc: "the estate roster came from the packaged lookup, and only estate boxes got it"
+    type: command
+    hosts: [all]
+    cmd: "if [ \"$(hostname)\" = web01 ]; then test ! -f /etc/nimbus/packaged-estate.txt; else grep -q '^estate=cache01,db02$' /etc/nimbus/packaged-estate.txt; fi"
+    expect: {rc: 0}
+    fail: "dana: the roster should appear on cache01 and db02 reading `estate=cache01,db02`, and not on web01 at all. That's the packaged lookup deciding membership — the same definition, now shipping inside the artifact."
+  - id: size-filter-ran
+    desc: "bytes_human rendered a size from the package"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/packaged-ram.txt
+    patterns: ["^ram=4.0 GiB$"]
+    fail: "bob: /etc/nimbus/packaged-ram.txt on web01 should read `ram=4.0 GiB` — the third filter, running out of the installed collection."
+  - id: readme-onboards-a-stranger
+    desc: "the collection README documents install, version and contents"
+    type: local_command
+    cmd: "grep -q 'ansible-galaxy collection install' collections/ansible_collections/nimbus/infra/README.md && grep -q '1.2.0' collections/ansible_collections/nimbus/infra/README.md && grep -q 'to_ini' collections/ansible_collections/nimbus/infra/README.md && grep -q 'estate' collections/ansible_collections/nimbus/infra/README.md && grep -q 'bytes_human' collections/ansible_collections/nimbus/infra/README.md"
+    expect: {rc: 0}
+    fail: "carol: the collection README must tell a stranger how to install it, which version this is, and what's inside — the three plugin names. One command and three names; that was the whole brief."
+  - id: sanity-still-clean
+    desc: "ansible-test sanity passes on the shipped collection"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: sanity fails on the collection we're handing over. That's the gate Meridian said they'd run; it should be green before the tarball exists, not after."
+  - id: lint-silent
+    desc: "ansible-lint has nothing to say about the handover playbook"
+    type: local_command
+    cmd: "ansible-lint act11/handover.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings on the playbook we're using as the worked example. It's the first thing a consumer copies."
+  - id: handover-is-idempotent
+    desc: "the handover run re-runs clean"
+    type: playbook_idempotent
+    playbook: "act11/handover.yml"
+    timeout: 900
+    fail: "dana: not changed=0 on the second run. Everything it writes is deterministic — sorted filter output, a sorted lookup, a fixed MOTD — so a churn means something in the rendering isn't stable."
+
+solution: |
+  Bump `galaxy.yml` to `1.2.0`, extend the collection README, then:
+
+  ```bash
+  ansible-galaxy collection build collections/ansible_collections/nimbus/infra \
+      --output-path dist --force
+  ansible-galaxy collection install dist/nimbus-infra-1.2.0.tar.gz -p dist/consumer --force
+  ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer ansible-playbook act11/handover.yml
+  ```
+
+  `~/nimbus/act11/handover.yml` — one play using all three, in full in this
+  mission's autoplay block:
+
+  ```yaml
+  - name: Configure the estate from the packaged collection
+    hosts: all
+    become: true
+    vars:
+      estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+    roles:
+      - nimbus.infra.nimbus_motd
+    tasks:
+      # ...provenance via to_ini, roster via the lookup, size via bytes_human
+  ```
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint
+  cd ~/nimbus && ansible-lint act11/handover.yml
+  ```
+
+  **Commentary — the last one.** The command that matters has an environment
+  variable in front of it. Everything else in this act could be explained
+  away as "it works on my machine"; `ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer`
+  removes your machine from the equation and asks whether the *artifact* is
+  complete. Three plugin types and a role resolved out of a 12-kilobyte
+  tarball, and three real servers changed state because of it.
+
+  Look back at what these things were. The role was a directory you copied
+  between checkouts. The filter was nine hand-written renderings that
+  disagreed about key order. The lookup was four Jinja expressions that would
+  have disagreed about what "active" meant the moment the export grew a new
+  status. None of them were *broken*. They were unshippable, which is a
+  different problem and the one that keeps good work trapped inside the team
+  that wrote it.
+
+  A namespace, a version, a documented interface and a gate somebody else
+  recognises. That's the whole difference — and it's why every FQCN you've
+  typed since act 4 has looked the way it does.
+
+debrief: |
+  > **#ops-fires** — friday, 17:00
+  >
+  > **priya:** Meridian installed it. From the tarball, on their own
+  > machines, with our repo nowhere in sight. Their platform lead ran
+  > sanity herself before she'd let it near anything, which I respect
+  > enormously, and then she asked what our release cadence is.
+  >
+  > **carol:** I said "when there's something to release", and she said
+  > that was the correct answer.
+  >
+  > **bob:** twelve kilobytes. a role, three filters, a lookup, a module
+  > from act seven, and a version number.
+  >
+  > **sam:** I started here about a year ago and my first job was
+  > restarting an agent at 3am because a sticky note said not to touch
+  > web01 on Thursdays.
+  >
+  > **dana:** and now there's a company on the other side of the country
+  > running our code on purpose, with a pin, because they trust the
+  > number on it.
+  >
+  > **marcus:** does this mean we're a platform team now?
+  >
+  > **priya:** it means we're a team whose work outlives the people who
+  > wrote it. Gerald kept this place alive by being awake. You've made it
+  > so it doesn't need anyone to be.
+  >
+  > **carol:** Silverpine's domain still points at nothing. I check
+  > occasionally. It's very restful.
+
+  What you learned: clean-room verification with `ANSIBLE_COLLECTIONS_PATH`,
+  why a package that only works from your source tree isn't a package,
+  versioning the artifact you hand over, what a collection README owes its
+  reader, and the whole distance between code that works and code somebody
+  else can depend on.
+
+  **Act 11 complete. It ships.** 📦
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/galaxy.yml: |
+      ---
+      namespace: nimbus
+      name: infra
+      version: 1.2.0
+      readme: README.md
+      authors:
+        - Nimbus Labs ops
+      description: Nimbus Labs infrastructure roles and plugins.
+      license_file: LICENSE
+      tags: [infrastructure, linux]
+      repository: https://example.invalid/nimbus/infra
+      build_ignore:
+        - .git
+        - tests/output
+    collections/ansible_collections/nimbus/infra/README.md: |
+      # nimbus.infra
+
+      Nimbus Labs infrastructure collection. Version **1.2.0**.
+
+      ## Install
+
+          ansible-galaxy collection install nimbus-infra-1.2.0.tar.gz
+
+      Or pin it in `requirements.yml`:
+
+          collections:
+            - name: nimbus.infra
+              version: ">=1.1.0,<2.0.0"
+
+      ## What's inside
+
+      | name | type | what it does |
+      |---|---|---|
+      | `nimbus.infra.nimbus_motd` | role | writes a managed `/etc/motd` |
+      | `nimbus.infra.to_ini` | filter | renders a mapping as sorted `key=value` lines |
+      | `nimbus.infra.bytes_human` | filter | renders a byte count as `5.0 MiB` |
+      | `nimbus.infra.estate` | lookup | active hostnames from an AssetTrackr export |
+
+      Run `ansible-doc -t filter nimbus.infra.to_ini` (and friends) for the
+      full interface of any of them.
+    act11/handover.yml: |
+      ---
+      - name: Configure the estate from the packaged collection
+        hosts: all
+        become: true
+        vars:
+          estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+          provenance:
+            collection: nimbus.infra
+            version: 1.2.0
+        roles:
+          - nimbus.infra.nimbus_motd
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Packaged provenance
+            ansible.builtin.copy:
+              dest: /etc/nimbus/packaged-handover.conf
+              mode: "0644"
+              content: "{{ provenance | nimbus.infra.to_ini }}\n"
+
+          - name: Estate roster, from the packaged lookup
+            ansible.builtin.copy:
+              dest: /etc/nimbus/packaged-estate.txt
+              mode: "0644"
+              content: "estate={{ estate | join(',') }}\n"
+            when: inventory_hostname in estate
+
+          - name: Size line, from the packaged filter
+            ansible.builtin.copy:
+              dest: /etc/nimbus/packaged-ram.txt
+              mode: "0644"
+              content: "ram={{ (4 * 1024 * 1024 * 1024) | nimbus.infra.bytes_human }}\n"
+            when: inventory_hostname == 'web01'
+  commands:
+    - "ansible-galaxy collection build collections/ansible_collections/nimbus/infra --output-path dist --force"
+    - "ansible-galaxy collection install dist/nimbus-infra-1.2.0.tar.gz -p dist/consumer --force"
+    - "ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer ansible-playbook act11/handover.yml"

@@ -44,6 +44,11 @@ You didn't just put out the fires — you built a company where the fires don't
 start, then taught it to hold the extinguisher. Sam hasn't SSH'd into
 anything. Sam never will. Sam slept through the whole weekend.
 
+And then you did the thing that outlasts all of it: you packaged it. A
+namespace, a version, a documented interface, and a company on the other side
+of the country running your code on purpose because they trust the number on
+it. Work that outlives the people who wrote it.
+
 Gerald sent a postcard from a beach somewhere. It just says *"finally"*.
 
 **You've completed Ansible Quest.** 🎓

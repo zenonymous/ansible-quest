@@ -26,10 +26,11 @@ ACT_NAMES = {
     8: "ACT 8 — NOBODY GETS PAGED",
     9: "ACT 9 — GARBAGE IN",
     10: "ACT 10 — 2 A.M. FORENSICS",
+    11: "ACT 11 — SHIP IT",
 }
 
 ACT_COLORS = {1: "cyan", 2: "green", 3: "yellow", 4: "magenta", 5: "red", 6: "bright_blue",
-              7: "bright_magenta", 8: "bright_cyan", 9: "bright_green", 10: "bright_red"}
+              7: "bright_magenta", 8: "bright_cyan", 9: "bright_green", 10: "bright_red", 11: "blue"}
 
 
 def act_color(act: int) -> str:

@@ -1,0 +1,329 @@
+id: act11-03
+act: 11
+n: 3
+title: "A Lookup of Our Own"
+concept: "Writing a lookup plugin: LookupBase.run, terms, resolving files the Ansible way, and packaging a data source as part of the language"
+hosts: [web01, cache01, db02]
+
+briefing: |
+  > **#ops-fires** — 14:25
+  >
+  > **dana:** how many playbooks now open `data/estate.json` and filter it
+  > for active systems?
+  >
+  > **sam:** …four. and I wrote the last two by copying the first.
+  >
+  > **dana:** and if the export gains a "Status: suspended" next quarter,
+  > how many places decide what counts as active?
+  >
+  > **sam:** four. oh.
+  >
+  > **carol:** four places, four opportunities to disagree about whether a
+  > suspended box gets configured. I've read enough incident reports that
+  > start exactly like that.
+  >
+  > **dana:** so the *definition* of "the active estate" becomes one
+  > thing, in the collection, with a name: `query('nimbus.infra.estate',
+  > …)`. a filter transforms data you already have. a lookup goes and
+  > gets it — and once it's a plugin, the definition lives in one file
+  > that ships with a version number.
+
+  Four copies of one definition is three too many. Make "who is in the
+  estate" a question the language can answer.
+
+explainer: |
+  **A lookup plugin fetches data; a filter transforms it.** That's the whole
+  distinction. `lookup('file', …)` reads a file, `query('fileglob', …)` lists
+  paths, and yours will read the estate export and return the hostnames that
+  matter.
+
+  The contract is one class with one method:
+
+  ```python
+  from ansible.plugins.lookup import LookupBase
+
+
+  class LookupModule(LookupBase):
+      def run(self, terms, variables=None, **kwargs):
+          ...
+          return ["cache01", "db02"]      # ALWAYS a list
+  ```
+
+  `terms` is what you passed after the plugin name — `query('nimbus.infra.estate',
+  'x.json')` arrives as `['x.json']`. **The return value must be a list**, even
+  for a single result; `lookup()` joins that list into a string for you and
+  `query()` hands it over intact. Returning a bare string is the most common
+  first-plugin bug, and it produces baffling one-character iteration.
+
+  **Resolve paths the Ansible way.** Don't call `open()` on the raw term —
+  a relative path should behave like every other relative path in Ansible,
+  which means relative to the playbook (and `files/` beside it):
+
+  ```python
+  path = self.find_file_in_search_path(variables, "files", term)
+  if path is None:
+      raise AnsibleError("estate export not found: %s" % term)
+  ```
+
+  `LookupBase` gives you that method precisely so your plugin's paths behave
+  like `copy: src:` and `lookup('file')` — the rule you learned in act 9.
+  Hand-rolling `os.path.join` gets you a plugin that only works from the
+  directory you happened to test in.
+
+  **Lookups run on the control node.** Same as act 9's lesson, and now
+  from the inside: your `run()` executes in the `ansible-playbook` process,
+  with access to that machine's filesystem and none of the target's. That's
+  why a lookup is the right home for "read our repo's data" and the wrong
+  home for "read something off the server".
+
+  **`AnsibleError` for the failure cases.** A missing file, malformed JSON,
+  a term that isn't a string — raise with a message naming your plugin. The
+  learner sees a clean task failure instead of a traceback from inside
+  Ansible's plugin loader.
+
+  **Why this is more than deduplication.** Once "the active estate" is a
+  plugin, the definition has a *version*. When suspended systems become a
+  thing, you change one function, bump the collection, and every consumer
+  gets the new definition when they choose to upgrade — instead of four
+  playbooks silently disagreeing for a quarter.
+
+objectives:
+  - "Write `collections/ansible_collections/nimbus/infra/plugins/lookup/estate.py`"
+  - "`query('nimbus.infra.estate', '<path to the export>')` returns the **lowercased, sorted** hostnames of systems whose `Status` is `active`"
+  - "Resolve the path with `find_file_in_search_path`, and raise `AnsibleError` when the file isn't there"
+  - "Carry the documentation blocks, so `ansible-doc -t lookup nimbus.infra.estate` renders"
+  - "`~/nimbus/act11/estate-markers.yml` uses it: every box in the estate gets `/etc/nimbus/in-estate.txt` listing the whole active estate; boxes outside it get nothing"
+  - "Re-running changes nothing"
+
+hints:
+  - "Subclass `LookupBase`, implement `run(self, terms, variables=None, **kwargs)`, and return a list. Test it on its own before wiring it into anything: `ansible localhost -c local -m debug -a \"msg={{ query('nimbus.infra.estate', 'data/estate.json') }}\"`."
+  - "If you get one-character strings out of it, you returned a string where a list was expected. If the file isn't found from a playbook in `act11/`, remember paths resolve relative to the playbook — so the term is `../data/estate.json` — and that `find_file_in_search_path` is what implements that rule for you. `ansible-doc` will refuse the plugin until every documented option has a description."
+  - |
+    The heart of `run()`:
+    ```python
+    names = []
+    for term in terms:
+        path = self.find_file_in_search_path(variables, "files", term)
+        if path is None:
+            raise AnsibleError("estate export not found: %s" % term)
+        with open(path, "rb") as handle:
+            data = json.load(handle)
+        for system in data.get("systems", []):
+            if system.get("Status") == "active":
+                names.append(str(system["HostName"]).lower())
+    return sorted(names)
+    ```
+
+checks:
+  - id: lookup-is-documented
+    desc: "ansible-doc renders the lookup's interface"
+    type: local_command
+    cmd: "ansible-doc -t lookup nimbus.infra.estate"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "estate"}
+    fail: "carol: `ansible-doc -t lookup nimbus.infra.estate` won't render. The plugin belongs at plugins/lookup/ inside the collection and needs DOCUMENTATION with a description on every option."
+  - id: lookup-returns-the-active-estate
+    desc: "the plugin returns exactly the active systems, lowercased and sorted"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg={{ query('nimbus.infra.estate', 'data/estate.json') }}\" 2>&1 | tr -d ' \\n' | grep -q '\"msg\":\\[\"cache01\",\"db02\"\\]'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: the lookup should return ['cache01', 'db02'] — lowercased, sorted, and only the systems whose Status is active. The export lists four systems; two of them are decommissioned."
+  - id: estate-boxes-marked
+    desc: "boxes in the estate carry the roster"
+    type: file_contains
+    hosts: [cache01, db02]
+    path: /etc/nimbus/in-estate.txt
+    patterns: ["^estate=cache01,db02$"]
+    fail: "bob: an acquired box is missing /etc/nimbus/in-estate.txt, or its roster line is wrong. It should read exactly `estate=cache01,db02` — the plugin's output, joined."
+  - id: outsiders-not-marked
+    desc: "boxes outside the estate get nothing"
+    type: file_absent
+    host: web01
+    path: /etc/nimbus/in-estate.txt
+    fail: "dana: web01 isn't in the Silverpine export and shouldn't be marked. The whole point of the lookup is that membership is decided in one place — if the play is marking everything it can reach, the lookup isn't driving it."
+  - id: missing-file-is-a-clean-error
+    desc: "pointing the lookup at a file that doesn't exist fails clearly"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg={{ query('nimbus.infra.estate', 'data/nope.json') }}\" 2>&1 | grep -q 'estate export not found: data/nope.json'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: a missing export should raise AnsibleError with your message, not a Python traceback out of the plugin loader. That's the difference between a plugin someone else can use and one only you can debug."
+  - id: markers-are-idempotent
+    desc: "running the marker play twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act11/estate-markers.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The lookup returns a sorted list from unchanged data, so the rendered line is byte-identical — unless the sort is missing."
+
+solution: |
+  `collections/ansible_collections/nimbus/infra/plugins/lookup/estate.py` — full
+  file in this mission's autoplay block. The shape:
+
+  ```python
+  class LookupModule(LookupBase):
+      def run(self, terms, variables=None, **kwargs):
+          names = []
+          for term in terms:
+              path = self.find_file_in_search_path(variables, "files", term)
+              if path is None:
+                  raise AnsibleError("estate export not found: %s" % term)
+              with open(path, "rb") as handle:
+                  data = json.load(handle)
+              for system in data.get("systems", []):
+                  if system.get("Status") == "active":
+                      names.append(str(system["HostName"]).lower())
+          return sorted(names)
+  ```
+
+  `~/nimbus/act11/estate-markers.yml`:
+  ```yaml
+  ---
+  - name: Mark the boxes that belong to the estate
+    hosts: all
+    become: true
+    vars:
+      estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+        when: inventory_hostname in estate
+
+      - name: Roster marker
+        ansible.builtin.copy:
+          dest: /etc/nimbus/in-estate.txt
+          mode: "0644"
+          content: "estate={{ estate | join(',') }}\n"
+        when: inventory_hostname in estate
+  ```
+
+  ```bash
+  ansible-doc -t lookup nimbus.infra.estate
+  ansible localhost -c local -m debug -a "msg={{ query('nimbus.infra.estate', 'data/estate.json') }}"
+  ansible-playbook act11/estate-markers.yml
+  ```
+
+  **Commentary.** Compare this playbook with the one from act 9-01. That one
+  loaded the export, filtered on `Status`, lowercased the names and derived
+  a list — four lines of Jinja encoding a *policy decision* about who counts
+  as part of the estate. This one asks a question and gets an answer.
+
+  The four lines weren't wrong; the problem was that there were four copies
+  of them. A definition duplicated across playbooks isn't a definition, it's
+  a convention — and conventions drift silently, one copy at a time, until
+  two playbooks disagree about which servers exist. Moving it into a plugin
+  makes it a single function with a name, a docstring and a version, which
+  is the difference between "we all know what active means" and the machine
+  knowing.
+
+debrief: |
+  > **sam:** I deleted the filtering out of three playbooks. they all just
+  > ask the plugin now.
+  >
+  > **carol:** and when the export grows a "suspended" status, we change
+  > one function and bump a version. I can write that down as a control.
+  >
+  > **bob:** the collection now has a role, a filter and a lookup. it's
+  > starting to look like something you'd install rather than something
+  > you'd copy.
+  >
+  > **dana:** which is the next problem. right now the only person who can
+  > install it is someone with our workspace. that's not shipping.
+
+  What you learned: `LookupBase.run()` and why it must return a list,
+  `terms` and `find_file_in_search_path` so your paths behave like every
+  other Ansible path, `AnsibleError` for clean failures, that lookups
+  execute on the control node, and why a shared definition belongs in a
+  versioned plugin rather than in four playbooks.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/lookup/estate.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: estate
+      version_added: "1.0.0"
+      short_description: Active hostnames from an AssetTrackr estate export
+      description:
+        - Reads an AssetTrackr JSON export and returns the lowercased hostnames of
+          every system whose status is active, sorted.
+        - This is the single definition of "in the estate"; change it here rather
+          than re-filtering the export in each playbook.
+      options:
+        _terms:
+          description: Path to the export file, resolved relative to the playbook.
+          type: list
+          elements: str
+          required: true
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      - name: Who is in the estate?
+        ansible.builtin.debug:
+          msg: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+      """
+
+      RETURN = r"""
+      _list:
+        description: Lowercased hostnames of the active systems, sorted.
+        type: list
+        elements: str
+      """
+
+      import json
+
+      from ansible.errors import AnsibleError
+      from ansible.plugins.lookup import LookupBase
+
+
+      class LookupModule(LookupBase):
+          """Return the active systems from an estate export."""
+
+          def run(self, terms, variables=None, **kwargs):
+              names = []
+              for term in terms:
+                  path = self.find_file_in_search_path(variables, "files", term)
+                  if path is None:
+                      raise AnsibleError("estate export not found: %s" % term)
+                  try:
+                      with open(path, "rb") as handle:
+                          data = json.load(handle)
+                  except ValueError as exc:
+                      raise AnsibleError("estate export %s is not valid JSON: %s" % (path, exc))
+                  for system in data.get("systems", []):
+                      if system.get("Status") == "active":
+                          names.append(str(system["HostName"]).lower())
+              return sorted(names)
+    act11/estate-markers.yml: |
+      ---
+      - name: Mark the boxes that belong to the estate
+        hosts: all
+        become: true
+        vars:
+          estate: "{{ query('nimbus.infra.estate', '../data/estate.json') }}"
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+            when: inventory_hostname in estate
+
+          - name: Roster marker
+            ansible.builtin.copy:
+              dest: /etc/nimbus/in-estate.txt
+              mode: "0644"
+              content: "estate={{ estate | join(',') }}\n"
+            when: inventory_hostname in estate
+  commands:
+    - "ansible-playbook act11/estate-markers.yml"

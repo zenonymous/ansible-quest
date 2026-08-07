@@ -1,0 +1,334 @@
+id: act11-02
+act: 11
+n: 2
+title: "Bring Your Own Filter"
+concept: "Writing a filter plugin: FilterModule, the documentation block ansible-doc reads, and raising AnsibleFilterError on bad input"
+hosts: [cache01, db02]
+
+briefing: |
+  > **#ops-fires** — 11:40
+  >
+  > **bob:** I count nine places in this repo where we render a config
+  > file by hand-writing `key={{ value }}` lines into a `content:` block.
+  > Four of them put the keys in a different order. Two of them will
+  > reorder themselves if a dict ever changes shape, which means a
+  > `changed` on a nightly run for no reason at all.
+  >
+  > **dana:** so we write it once. not as a role, not as a template — as
+  > a **filter**. `{{ settings | nimbus.infra.to_ini }}`, sorted, stable,
+  > one implementation.
+  >
+  > **sam:** we can just… add a filter? to the language?
+  >
+  > **dana:** you added a module in act 7. a filter is smaller. Ansible's
+  > plugin system is the whole reason `community.general` exists — none of
+  > that is special, it's just Python in the right directory with the
+  > right documentation block.
+  >
+  > **carol:** the documentation block is not optional. if it isn't in
+  > `ansible-doc`, the next person will write a tenth implementation.
+
+  Nine hand-rolled renderings, four key orders, one recurring phantom
+  change. Write the filter once and delete the problem.
+
+explainer: |
+  **A filter plugin is a Python file that returns a dict of functions.**
+  It lives at `plugins/filter/<name>.py` inside your collection, and the
+  contract is one class:
+
+  ```python
+  class FilterModule(object):
+      def filters(self):
+          return {"to_ini": to_ini}
+  ```
+
+  The key in that dict is the filter's name; with your collection's
+  namespace it becomes `nimbus.infra.to_ini`. The function is ordinary
+  Python — first argument is whatever came down the pipe.
+
+  **The documentation block is what `ansible-doc` reads.** Three module-level
+  strings, in the same shape you saw when you wrote a module in act 7:
+
+  ```python
+  DOCUMENTATION = r"""
+  name: to_ini
+  version_added: "1.0.0"
+  short_description: Render a mapping as sorted INI-style key=value lines
+  description:
+    - Turns a flat mapping into deterministic key=value lines, sorted by key.
+  options:
+    _input:
+      description: A flat mapping of settings.
+      type: dict
+      required: true
+  author:
+    - nimbus
+  """
+  ```
+
+  `_input` is the conventional name for the value being piped in. Without
+  these blocks the filter still *works* — and is invisible to `ansible-doc`,
+  which is how a team ends up with a tenth implementation.
+
+  **Fail loudly on input you can't handle.** Ansible has an exception type
+  for this, and using it means the learner gets a task failure naming your
+  filter rather than a Python traceback:
+
+  ```python
+  from ansible.errors import AnsibleFilterError
+
+  def to_ini(mapping):
+      if not isinstance(mapping, dict):
+          raise AnsibleFilterError("to_ini expects a mapping, got %s" % type(mapping).__name__)
+      return "\n".join("%s=%s" % (k, mapping[k]) for k in sorted(mapping))
+  ```
+
+  **Sort the keys, and understand why.** Python dicts preserve insertion
+  order, so an unsorted render depends on the order the *data* happened to
+  be built in — and the day someone reorders a `group_vars` file, every box
+  reports `changed` for a file whose meaning didn't move. Sorting makes the
+  output a pure function of the content. Determinism is not tidiness here;
+  it's the difference between a playbook that can run nightly and one that
+  cries wolf.
+
+  **Where does a filter run?** On the control node, always — same as the
+  lookups in act 9. Filters transform data during template rendering, which
+  happens before anything is shipped anywhere. A filter cannot touch the
+  target, and it should not try: no file access, no network, no surprises.
+  Pure functions of their input, which is also what makes them trivially
+  testable.
+
+objectives:
+  - "Write `collections/ansible_collections/nimbus/infra/plugins/filter/to_ini.py`"
+  - "It exposes one filter, `to_ini`, turning a flat mapping into `key=value` lines **sorted by key**"
+  - "It carries `DOCUMENTATION`, `EXAMPLES` and `RETURN`, so `ansible-doc -t filter nimbus.infra.to_ini` renders"
+  - "It raises `AnsibleFilterError` when handed something that isn't a mapping"
+  - "`~/nimbus/act11/agentconf.yml` uses it to render `/etc/nimbus/agent-ini.conf` from a dict — `mode`, `poll_seconds`, `port`, `region`"
+  - "Re-running changes nothing, whatever order the dict was written in"
+
+hints:
+  - "The file needs a `FilterModule` class with a `filters()` method returning `{'to_ini': to_ini}`, plus the three documentation strings at module level. Check Ansible can see it before you use it: `ansible-doc -t filter nimbus.infra.to_ini`."
+  - "If the filter isn't found, the file is in the wrong place — it must be `plugins/filter/` inside the collection, not `filter_plugins/`. If `ansible-doc` errors, an option is missing a `description`. If the second run reports changed, you're not sorting: `for k in sorted(mapping)` makes the output depend on the content rather than on the order someone happened to type it."
+  - |
+    The core of it:
+    ```python
+    from ansible.errors import AnsibleFilterError
+
+
+    def to_ini(mapping):
+        if not isinstance(mapping, dict):
+            raise AnsibleFilterError("to_ini expects a mapping, got %s" % type(mapping).__name__)
+        return "\n".join("%s=%s" % (key, mapping[key]) for key in sorted(mapping))
+
+
+    class FilterModule(object):
+        def filters(self):
+            return {"to_ini": to_ini}
+    ```
+
+checks:
+  - id: filter-is-documented
+    desc: "ansible-doc renders the filter's interface"
+    type: local_command
+    cmd: "ansible-doc -t filter nimbus.infra.to_ini"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "to_ini"}
+    fail: "carol: `ansible-doc -t filter nimbus.infra.to_ini` won't render. Either the plugin isn't at plugins/filter/ inside the collection, or its DOCUMENTATION block is missing or incomplete — every option needs a description."
+  - id: renders-sorted-pairs
+    desc: "the rendered config is key=value, sorted by key"
+    type: command
+    hosts: [all]
+    cmd: |
+      python3 - <<'EOF'
+      lines = [l.strip() for l in open('/etc/nimbus/agent-ini.conf') if l.strip()]
+      assert lines == sorted(lines), 'not sorted: %r' % lines
+      got = dict(l.split('=', 1) for l in lines)
+      assert got == {'mode': 'active', 'poll_seconds': '30', 'port': '9911', 'region': 'eu-west-1'}, got
+      print('ini ok')
+      EOF
+    expect: {rc: 0, stdout_contains: "ini ok"}
+    fail: "bob: /etc/nimbus/agent-ini.conf should be exactly four key=value lines, sorted by key: mode=active, poll_seconds=30, port=9911, region=eu-west-1. If the order follows the dict as written rather than the alphabet, the filter isn't sorting."
+  - id: rejects-bad-input
+    desc: "the filter refuses a non-mapping with a named error"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg={{ 'not-a-dict' | nimbus.infra.to_ini }}\" 2>&1 | grep -qiE 'to_ini expects|AnsibleFilterError|expects a mapping'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: piping a string into the filter should fail with your own message, not a Python traceback. `raise AnsibleFilterError(...)` is how a plugin reports bad input in a way that reads like every other Ansible error."
+  - id: config-is-idempotent
+    desc: "rendering the config twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act11/agentconf.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Sorted output from the same dict is byte-identical every time — if it churns, the ordering is coming from the data instead of from `sorted()`."
+
+solution: |
+  `collections/ansible_collections/nimbus/infra/plugins/filter/to_ini.py` — see
+  this mission's autoplay block for the file in full. The shape:
+
+  ```python
+  DOCUMENTATION = r"""..."""      # name, short_description, description, options._input, author
+  EXAMPLES = r"""..."""
+  RETURN = r"""..."""
+
+  from ansible.errors import AnsibleFilterError
+
+
+  def to_ini(mapping):
+      if not isinstance(mapping, dict):
+          raise AnsibleFilterError("to_ini expects a mapping, got %s" % type(mapping).__name__)
+      return "\n".join("%s=%s" % (key, mapping[key]) for key in sorted(mapping))
+
+
+  class FilterModule(object):
+      def filters(self):
+          return {"to_ini": to_ini}
+  ```
+
+  `~/nimbus/act11/agentconf.yml`:
+  ```yaml
+  ---
+  - name: Agent config, rendered by our own filter
+    hosts: all
+    become: true
+    vars:
+      agent_settings:
+        port: 9911
+        mode: active
+        poll_seconds: 30
+        region: eu-west-1
+    tasks:
+      - name: Config home
+        ansible.builtin.file:
+          path: /etc/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Render it
+        ansible.builtin.copy:
+          dest: /etc/nimbus/agent-ini.conf
+          mode: "0644"
+          content: "{{ agent_settings | nimbus.infra.to_ini }}\n"
+  ```
+
+  ```bash
+  ansible-doc -t filter nimbus.infra.to_ini
+  ansible-playbook act11/agentconf.yml
+  ```
+
+  **Commentary.** Look at what the playbook no longer contains: a
+  hand-written block of `key={{ value }}` lines. The dict is the data, the
+  filter is the rendering, and the two can now change independently — add a
+  setting and it appears, sorted, in every config the filter renders,
+  without editing nine templates.
+
+  The `sorted()` is the line that turns a convenience into infrastructure.
+  An unsorted render is a *correct* config file whose bytes depend on typing
+  order, and Ansible compares bytes. That's the phantom `changed` Bob was
+  complaining about, and phantom changes are corrosive: they train people to
+  ignore the recap, and a recap nobody reads is the same as no recap.
+
+debrief: |
+  > **bob:** nine renderings, one filter, and the diff deleted more lines
+  > than it added. also the phantom change is gone. I checked twice
+  > because I didn't believe it.
+  >
+  > **sam:** I typed `'string' | nimbus.infra.to_ini` by accident and it
+  > said "to_ini expects a mapping, got str". that's *my* error message.
+  > coming out of Ansible.
+  >
+  > **dana:** it's your plugin. it's been your language since act 7, you
+  > just hadn't noticed.
+  >
+  > **carol:** and it's in `ansible-doc`, which means it's documented for
+  > everyone including Meridian. next?
+  >
+  > **dana:** the same trick, one layer down. filters transform data you
+  > already have. now we go and *fetch* some.
+
+  What you learned: `FilterModule.filters()` as the plugin contract,
+  `plugins/filter/` inside a collection, the `DOCUMENTATION`/`EXAMPLES`/
+  `RETURN` blocks `ansible-doc` reads, `AnsibleFilterError` for input you
+  can't handle, that filters run on the control node, and why deterministic
+  output is a correctness property rather than a stylistic one.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/filter/to_ini.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: to_ini
+      version_added: "1.0.0"
+      short_description: Render a mapping as sorted INI-style key=value lines
+      description:
+        - Turns a flat mapping into deterministic C(key=value) lines, one per line,
+          sorted by key so the rendered output never churns between runs.
+      options:
+        _input:
+          description: A flat mapping of settings.
+          type: dict
+          required: true
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      - name: Render an agent config
+        ansible.builtin.copy:
+          dest: /etc/nimbus/agent-ini.conf
+          content: "{{ {'port': 9911, 'mode': 'active'} | nimbus.infra.to_ini }}\n"
+          mode: "0644"
+      """
+
+      RETURN = r"""
+      _value:
+        description: The rendered key=value lines, sorted by key.
+        type: str
+      """
+
+      from ansible.errors import AnsibleFilterError
+
+
+      def to_ini(mapping):
+          """Render a flat mapping as sorted key=value lines."""
+          if not isinstance(mapping, dict):
+              raise AnsibleFilterError(
+                  "to_ini expects a mapping, got %s" % type(mapping).__name__)
+          return "\n".join("%s=%s" % (key, mapping[key]) for key in sorted(mapping))
+
+
+      class FilterModule(object):
+          """Nimbus rendering filters."""
+
+          def filters(self):
+              return {"to_ini": to_ini}
+    act11/agentconf.yml: |
+      ---
+      - name: Agent config, rendered by our own filter
+        hosts: all
+        become: true
+        vars:
+          agent_settings:
+            port: 9911
+            mode: active
+            poll_seconds: 30
+            region: eu-west-1
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Render it
+            ansible.builtin.copy:
+              dest: /etc/nimbus/agent-ini.conf
+              mode: "0644"
+              content: "{{ agent_settings | nimbus.infra.to_ini }}\n"
+  commands:
+    - "ansible-playbook act11/agentconf.yml"

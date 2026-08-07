@@ -1,0 +1,344 @@
+id: act11-05
+act: 11
+n: 5
+title: "Sanity"
+concept: "ansible-test sanity: the checks Galaxy runs on everything it hosts, and what they catch that a working playbook never will"
+hosts: [web01]
+
+workspace_files:
+  collections/ansible_collections/nimbus/infra/plugins/filter/bytes_human.py: |
+    # bytes_human - quick filter for the handover doc, tidy up later -- dave
+    from __future__ import annotations
+    DOCUMENTATION = r"""
+    name: bytes_human
+    version_added: "1.0.0"
+    short_description: Render a byte count as a human-readable size
+    description:
+      - Renders an integer byte count as a rounded binary size such as C(5.0 MiB).
+    options:
+      _input:
+        description: A number of bytes.
+        type: int
+        required: true
+    author:
+      - Nimbus Labs ops
+    """
+    EXAMPLES = r"""
+    - ansible.builtin.debug:
+        msg: "{{ 5242880 | nimbus.infra.bytes_human }}"
+    """
+    RETURN = r"""
+    _value:
+      description: The rounded human-readable size.
+      type: str
+    """
+    from ansible.errors import AnsibleFilterError
+    def bytes_human(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise AnsibleFilterError("bytes_human expects a number, got %s" % type(value).__name__)
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if abs(number) < 1024.0 or unit == "TiB": return "%.1f %s" % (number, unit)
+            number = number / 1024.0
+    class FilterModule(object):
+        def filters(self): return {"bytes_human": bytes_human}
+
+briefing: |
+  > **#ops-fires** — 11:30
+  >
+  > **carol:** I asked Meridian's platform lead what they run against
+  > collections before they'll depend on one. She said "ansible-test
+  > sanity, same as Galaxy". So I ran it against ours.
+  >
+  > **bob:** and?
+  >
+  > **carol:** the two plugins we wrote carefully are clean. the one
+  > somebody added in a hurry is not. and — I want to be precise here —
+  > it *works*. It renders the right string. Every check we have goes
+  > green. It's just written in a way that would get it rejected.
+  >
+  > **sam:** rejected for formatting?
+  >
+  > **dana:** rejected for being unreviewable. that's what the formatting
+  > rules are a proxy for. a statement crammed onto the same line as its
+  > `def` is legal Python and it's also the line nobody will notice is
+  > wrong in six months.
+  >
+  > **carol:** it's the same argument as the linter in act 6, one level
+  > down. we're about to ask an outside team to trust code we ship. the
+  > minimum bar is the bar everybody else already passes.
+
+  It works. It would still be rejected. Find out what a distribution
+  platform checks before it will host your code.
+
+explainer: |
+  **`ansible-test sanity` is the standard gate.** It's what Ansible's own
+  collections run in CI and what Galaxy expects of anything it hosts. Run it
+  from inside the collection directory:
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra
+  ansible-test sanity --test pep8 --test yamllint
+  ```
+
+  There are dozens of tests; these two are the fast, universally applicable
+  pair. Others worth knowing: `validate-modules` (module documentation
+  matches the argument spec), `import` (every plugin imports cleanly on
+  every supported Python), `ignores` (your list of accepted exceptions).
+
+  **It must run from the collection root**, because ansible-test locates
+  itself by the `ansible_collections/<namespace>/<name>/` path — the same
+  layout rule from mission 1, biting in a new place. From anywhere else you
+  get *"No 'ansible_collections' parent directory was found"*.
+
+  **First run downloads its own pinned test dependencies** into an isolated
+  environment. That's deliberate — the checks are pinned so results don't
+  drift with whatever you happen to have installed — but it does mean the
+  first invocation needs network and a few seconds. Later runs are instant.
+
+  **What pep8 catches that nothing else does.** These are all legal Python
+  that a working playbook will never complain about:
+
+  | code | meaning |
+  |---|---|
+  | `E704` | statement on the same line as `def` |
+  | `E302` | fewer than two blank lines before a top-level definition |
+  | `E501` | line too long |
+  | `W291` / `W293` | trailing whitespace |
+
+  Every one is invisible at runtime and every one makes a diff harder to
+  read. That's the trade being enforced: code that ships to other people is
+  read far more often than it is run.
+
+  **One that is not cosmetic.** Look at what the sloppy filter does when the
+  loop finishes without returning — it falls off the end and returns `None`,
+  silently, rendering as an empty string. The formatting rules didn't catch
+  that, but fixing the formatting is what makes it *visible*. That's the
+  honest case for style gates: they don't find your bugs, they stop your
+  bugs from hiding.
+
+  **`tests/sanity/ignore.txt` exists** for the exceptions you genuinely
+  need — one line per file-and-rule, and, like every `# noqa` in this
+  campaign, worthless without a reason a reviewer would accept. Reach for it
+  last, not first.
+
+objectives:
+  - "`ansible-test sanity --test pep8 --test yamllint`, run from the collection root, passes"
+  - "Fix the formatting rather than suppressing it — no new entries in `tests/sanity/ignore.txt`"
+  - "`bytes_human` keeps working: `5242880` renders as `5.0 MiB`"
+  - "It stays documented — `ansible-doc -t filter nimbus.infra.bytes_human` renders"
+  - "`~/nimbus/act11/sizes.yml` writes `/etc/nimbus/sizes.conf` on web01 using the filter"
+  - "Re-running changes nothing"
+
+hints:
+  - "Run it and read the file:line:code list: `cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint`. Each code is a rule name you can look up, and the fixes are mechanical — blank lines, line length, a statement moved onto its own line."
+  - "The violations are all in the new `bytes_human.py`: a `def` with its body on the same line (twice), imports and definitions jammed together with no blank lines between them, and trailing whitespace at the end of a line. While you're moving that body onto its own line, look hard at what the function returns when the loop finishes — the formatting was hiding it."
+  - |
+    The shape a clean plugin has: two blank lines before each top-level
+    `def` and `class`, one statement per line, no trailing whitespace, and
+    imports grouped at the top after the documentation blocks. The loop
+    should read:
+    ```python
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(number) < 1024.0 or unit == "TiB":
+            return "%.1f %s" % (number, unit)
+        number = number / 1024.0
+    ```
+
+checks:
+  - id: sanity-passes
+    desc: "ansible-test sanity is clean"
+    type: local_command
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint"
+    timeout: 900
+    expect: {rc: 0}
+    fail: "carol: `ansible-test sanity` still fails. Run it from inside the collection directory and read the file:line:code list — each one is mechanical. (First run downloads its pinned test dependencies, so give it a moment.)"
+  - id: no-new-ignores
+    desc: "the findings were fixed, not suppressed"
+    type: local_command
+    cmd: "test ! -f collections/ansible_collections/nimbus/infra/tests/sanity/ignore.txt || ! grep -qE 'bytes_human' collections/ansible_collections/nimbus/infra/tests/sanity/ignore.txt"
+    expect: {rc: 0}
+    fail: "dana: bytes_human appears in tests/sanity/ignore.txt. That file is for exceptions you can defend, and 'I did not want to add a blank line' is not one. Fix the four findings; they take a minute."
+  - id: filter-still-correct
+    desc: "the tidied filter still renders the right size"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg={{ 5242880 | nimbus.infra.bytes_human }}\" 2>&1 | grep -q '5.0 MiB'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "bob: 5242880 bytes should render as '5.0 MiB'. Tidying the formatting shouldn't change the behaviour — if it did, the reformatting changed the logic, which is exactly why you run the functional check too."
+  - id: big-values-dont-vanish
+    desc: "a value past the last unit still returns a string, not nothing"
+    type: local_command
+    cmd: "ansible localhost -c local -m debug -a \"msg=[{{ 9007199254740992 | nimbus.infra.bytes_human }}]\" 2>&1 | grep -qiE '[0-9]+\\.[0-9] (TiB|PiB)'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: a very large byte count renders as nothing. The loop falls off the end and returns None, which templates as an empty string — a silent wrong answer the formatting was hiding. The last unit has to be the one that always returns."
+  - id: still-documented
+    desc: "ansible-doc still renders the filter"
+    type: local_command
+    cmd: "ansible-doc -t filter nimbus.infra.bytes_human"
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "bytes_human"}
+    fail: "carol: `ansible-doc -t filter nimbus.infra.bytes_human` won't render. Moving code around shouldn't cost the documentation block — it has to stay at module level."
+  - id: sizes-rendered-on-the-box
+    desc: "the filter is used against a real box"
+    type: file_contains
+    host: web01
+    path: /etc/nimbus/sizes.conf
+    patterns: ["^cache=4.0 GiB$", "^db=16.0 GiB$"]
+    fail: "bob: /etc/nimbus/sizes.conf on web01 should render the estate's RAM figures through the filter — cache=4.0 GiB and db=16.0 GiB."
+  - id: sizes-are-idempotent
+    desc: "rendering the sizes twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act11/sizes.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Same numbers through the same filter produce the same bytes."
+
+solution: |
+  The tidied `plugins/filter/bytes_human.py` is in this mission's autoplay
+  block. Four mechanical fixes and one real one:
+
+  - two blank lines before each top-level `def`/`class` (E302)
+  - the `if` body moved onto its own line (E704)
+  - the `filters()` body moved onto its own line (E704)
+  - trailing whitespace removed (W291)
+  - **and the bug the formatting was hiding**: the loop returned `None` for
+    anything past the last unit, so a huge value rendered as an empty
+    string. Guarding on the final unit makes it always return.
+
+  ```bash
+  cd collections/ansible_collections/nimbus/infra
+  ansible-test sanity --test pep8 --test yamllint
+  cd ~/nimbus && ansible-playbook act11/sizes.yml
+  ```
+
+  **Commentary.** The interesting fault is the one pep8 didn't report. `E704`
+  says "don't put a statement on the same line as `def`" and sounds like
+  taste — but the line it flagged was
+
+  ```python
+  if abs(number) < 1024.0 or unit == "TiB": return "%.1f %s" % (number, unit)
+  ```
+
+  and once that body sits on its own line, underneath a loop, the missing
+  final `return` is visible in a way it simply was not before. The style
+  rule didn't find the bug. It removed the camouflage.
+
+  That's the honest argument for gates like this, and it's the same one Act
+  6 made about the linter and Act 10 made about `--check`: each one catches
+  a class of problem the others structurally cannot. `ansible-test sanity`
+  is the one that catches "this is not code other people can read", which
+  matters exactly as much as correctness the moment you ship to somebody
+  else.
+
+debrief: |
+  > **carol:** sanity's green. I've sent Meridian the command so they can
+  > run it themselves rather than taking my word for it.
+  >
+  > **sam:** the empty string thing genuinely scared me. it would have
+  > rendered a blank into a config file and nothing anywhere would have
+  > complained.
+  >
+  > **dana:** that's the one to remember from this act. the gate that
+  > looks like it's about formatting is about *visibility*, and invisible
+  > is how the expensive bugs survive.
+  >
+  > **bob:** so we're done? role, filter, two more filters, a lookup,
+  > versioned, built, installed, sanity-clean.
+  >
+  > **priya:** one thing left. all of that is ours. I want to watch
+  > somebody who isn't us install it and use it, from nothing, with no
+  > help from anyone in this room.
+
+  What you learned: `ansible-test sanity` as the gate Galaxy and Ansible's
+  own collections use, why it must run from the collection root, the pep8
+  codes that matter and what they're a proxy for, `tests/sanity/ignore.txt`
+  as a last resort, and how a style rule can uncover a silent logic bug by
+  removing its camouflage.
+
+autoplay:
+  files:
+    collections/ansible_collections/nimbus/infra/plugins/filter/bytes_human.py: |
+      # -*- coding: utf-8 -*-
+      # Copyright: (c) 2026, Nimbus Labs
+      # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+      from __future__ import annotations
+
+      DOCUMENTATION = r"""
+      name: bytes_human
+      version_added: "1.0.0"
+      short_description: Render a byte count as a human-readable size
+      description:
+        - Renders an integer byte count as a rounded binary size such as C(5.0 MiB).
+      options:
+        _input:
+          description: A number of bytes.
+          type: int
+          required: true
+      author:
+        - Nimbus Labs ops
+      """
+
+      EXAMPLES = r"""
+      - name: Human-readable size
+        ansible.builtin.debug:
+          msg: "{{ 5242880 | nimbus.infra.bytes_human }}"
+      """
+
+      RETURN = r"""
+      _value:
+        description: The rounded human-readable size.
+        type: str
+      """
+
+      from ansible.errors import AnsibleFilterError
+
+      UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+
+
+      def bytes_human(value):
+          """Render a byte count as a rounded binary size."""
+          try:
+              number = float(value)
+          except (TypeError, ValueError):
+              raise AnsibleFilterError(
+                  "bytes_human expects a number, got %s" % type(value).__name__)
+          for unit in UNITS:
+              if abs(number) < 1024.0 or unit == UNITS[-1]:
+                  return "%.1f %s" % (number, unit)
+              number = number / 1024.0
+          return "%.1f %s" % (number, UNITS[-1])
+
+
+      class FilterModule(object):
+          """Nimbus formatting filters."""
+
+          def filters(self):
+              return {"bytes_human": bytes_human}
+    act11/sizes.yml: |
+      ---
+      - name: Estate sizes, rendered by our own filter
+        hosts: web01
+        become: true
+        vars:
+          sizes:
+            cache: 4
+            db: 16
+        tasks:
+          - name: Config home
+            ansible.builtin.file:
+              path: /etc/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Render the sizes
+            ansible.builtin.copy:
+              dest: /etc/nimbus/sizes.conf
+              mode: "0644"
+              content: |
+                cache={{ (sizes.cache * 1024 * 1024 * 1024) | nimbus.infra.bytes_human }}
+                db={{ (sizes.db * 1024 * 1024 * 1024) | nimbus.infra.bytes_human }}
+  commands:
+    - "ansible-playbook act11/sizes.yml"

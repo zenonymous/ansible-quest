@@ -1,0 +1,272 @@
+id: act11-01
+act: 11
+n: 1
+title: "A Namespace of Our Own"
+concept: "Collections: namespace.name layout, galaxy.yml, collections_path, and a role addressed by its fully-qualified name"
+hosts: [web01, cache01]
+
+briefing: |
+  > **#ops-fires** — 10:15
+  >
+  > **priya:** Meridian's platform team asked if they can have our
+  > hardening role. Not a copy — they want to depend on it, get updates,
+  > and pin a version.
+  >
+  > **carol:** and I'd like our own second office to stop copy-pasting
+  > `roles/` between checkouts, because two of those copies have already
+  > drifted.
+  >
+  > **dana:** so we stop shipping a directory and start shipping a
+  > **package**. Ansible's unit of distribution is a *collection*:
+  > namespace, name, version, and everything inside addressed by a
+  > fully-qualified name — `nimbus.infra.something`. Exactly like
+  > `ansible.builtin.copy` and `community.general.timezone`, which you've
+  > been typing all campaign without thinking about where they come from.
+  >
+  > **sam:** we've been *using* collections this whole time.
+  >
+  > **dana:** every single day. today you make one.
+
+  You've consumed other people's collections since act 4. Time to produce
+  one, starting with the smallest role you own.
+
+explainer: |
+  **A collection is a directory with a name and a version.** The layout is
+  fixed and `ansible-galaxy` scaffolds it for you:
+
+  ```bash
+  mkdir -p collections/ansible_collections
+  cd collections/ansible_collections
+  ansible-galaxy collection init nimbus.infra
+  ```
+
+  That gives you `nimbus/infra/` containing `galaxy.yml` (the manifest:
+  namespace, name, version, author, license), plus `roles/`, `plugins/`,
+  `docs/` and `meta/`.
+
+  **The `ansible_collections` directory in that path is not decoration.**
+  Ansible finds collections by walking
+  `<something>/ansible_collections/<namespace>/<name>/`, and it will not find
+  yours if that middle directory is missing or misspelled. This is the single
+  most common first-time mistake — the collection exists, the FQCN is right,
+  and nothing resolves.
+
+  **Tell Ansible where to look**, in `ansible.cfg`:
+
+  ```ini
+  [defaults]
+  collections_path = collections
+  ```
+
+  That *adds* your workspace to the search; the collections bundled with your
+  Ansible install (`ansible.builtin`, `community.general`, `ansible.posix`)
+  keep working. Because the source is on the path directly, your edits are
+  live — no build, no install, no reinstall-after-every-change loop. (Act
+  11-04 covers building a tarball for people who aren't you.)
+
+  **Roles inside a collection are addressed by FQCN:**
+
+  ```yaml
+  - hosts: all
+    roles:
+      - nimbus.infra.nimbus_motd
+  ```
+
+  Note what *doesn't* change: the role's own structure. `tasks/main.yml`,
+  `defaults/main.yml`, `meta/argument_specs.yml` — all identical. A role
+  doesn't know it's in a collection. Moving one in is genuinely just moving
+  the directory and changing how playbooks name it.
+
+  **Why bother, when `roles/` already works?** Three reasons, and only the
+  third is about you:
+
+  1. **A version.** `roles/` has no version; a collection has semver, so a
+     consumer can pin `nimbus.infra:>=1.0.0,<2.0.0` and know what they're
+     getting.
+  2. **A namespace.** Two teams can both ship a `backup` role without
+     colliding, because one is `nimbus.infra.backup` and the other isn't.
+  3. **One thing to hand over.** Roles, modules, filters, lookups and
+     documentation travel together in one artifact instead of as a folder
+     plus a wiki page plus a Slack message.
+
+objectives:
+  - "Scaffold `nimbus.infra` at `~/nimbus/collections/ansible_collections/nimbus/infra/` with `ansible-galaxy collection init`"
+  - "`galaxy.yml` declares namespace `nimbus`, name `infra`, and a version"
+  - "Add `collections_path = collections` to `ansible.cfg` — keeping every setting already in it"
+  - "Move the `nimbus_motd` role into the collection's `roles/` (the role's own files don't change)"
+  - "`~/nimbus/act11/motd.yml` applies it by its fully-qualified name, `nimbus.infra.nimbus_motd`, and every box gets its MOTD"
+  - "`ansible-galaxy collection list` shows `nimbus.infra`, and re-running the playbook changes nothing"
+
+hints:
+  - "The `ansible_collections` directory is mandatory and easy to leave out: `collections/ansible_collections/nimbus/infra/`. Scaffold with `cd collections/ansible_collections && ansible-galaxy collection init nimbus.infra`, then confirm Ansible can see it with `ansible-galaxy collection list | grep nimbus`."
+  - "If the FQCN doesn't resolve, check three things in order: is there an `ansible_collections` level in the path; does `ansible.cfg` have `collections_path = collections`; is the role at `collections/ansible_collections/nimbus/infra/roles/nimbus_motd/`. Careful with ansible.cfg — it has accumulated settings since act 4 and every one of them is still load-bearing, so add a line rather than replacing the file."
+  - |
+    The playbook, once the role has moved:
+    ```yaml
+    ---
+    - name: Fleet MOTD, from our own collection
+      hosts: all
+      become: true
+      roles:
+        - nimbus.infra.nimbus_motd
+    ```
+
+checks:
+  - id: collection-is-discoverable
+    desc: "Ansible can see nimbus.infra"
+    type: local_command
+    cmd: "ansible-galaxy collection list 2>/dev/null | grep -q 'nimbus.infra'"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: `ansible-galaxy collection list` doesn't show nimbus.infra. Either the path is missing its `ansible_collections` level, or ansible.cfg has no `collections_path = collections`."
+  - id: manifest-is-real
+    desc: "galaxy.yml declares the namespace, name and a version"
+    type: local_command
+    cmd: "python3 -c \"import yaml,sys; d=yaml.safe_load(open('collections/ansible_collections/nimbus/infra/galaxy.yml')); assert d['namespace']=='nimbus' and d['name']=='infra' and d.get('version'), d; print('manifest ok')\""
+    timeout: 300
+    expect: {rc: 0, stdout_contains: "manifest ok"}
+    fail: "carol: galaxy.yml must declare namespace nimbus, name infra and a version. That file is the difference between a package and a folder — it's what a consumer pins against."
+  - id: role-lives-in-the-collection
+    desc: "nimbus_motd is inside the collection"
+    type: local_command
+    cmd: "test -f collections/ansible_collections/nimbus/infra/roles/nimbus_motd/tasks/main.yml"
+    expect: {rc: 0}
+    fail: "dana: the role isn't at collections/ansible_collections/nimbus/infra/roles/nimbus_motd/. Moving a role into a collection changes nothing inside the role — same tasks/, same defaults/ — only where it lives and how playbooks name it."
+  - id: fqcn-actually-applies-it
+    desc: "the fleet gets its MOTD via the fully-qualified role name"
+    type: file_contains
+    hosts: [all]
+    path: /etc/motd
+    patterns: ["\\S"]
+    fail: "bob: a box has no MOTD, so the role didn't run. If the play errored with 'the role nimbus.infra.nimbus_motd was not found', the collection isn't on the path yet — fix that before blaming the role."
+  - id: bundled-collections-still-work
+    desc: "adding our collection didn't hide anyone else's"
+    type: local_command
+    cmd: "ansible-doc -t module community.general.timezone"
+    timeout: 300
+    expect: {rc: 0}
+    fail: "dana: community.general has stopped resolving, which means collections_path replaced the search path instead of adding to it. Our roles depend on that collection — check the value is exactly `collections`."
+  - id: motd-is-idempotent
+    desc: "applying the collection role twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act11/motd.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. Packaging a role doesn't change its behaviour — if it churns now it churned before, and the template is the place to look."
+
+solution: |
+  ```bash
+  mkdir -p ~/nimbus/collections/ansible_collections
+  cd ~/nimbus/collections/ansible_collections
+  ansible-galaxy collection init nimbus.infra
+  cd ~/nimbus
+  git mv roles/nimbus_motd collections/ansible_collections/nimbus/infra/roles/nimbus_motd
+  ```
+
+  Add one line to `~/nimbus/ansible.cfg` (keeping everything already there):
+  ```ini
+  collections_path = collections
+  ```
+
+  `~/nimbus/act11/motd.yml`:
+  ```yaml
+  ---
+  - name: Fleet MOTD, from our own collection
+    hosts: all
+    become: true
+    roles:
+      - nimbus.infra.nimbus_motd
+  ```
+
+  ```bash
+  ansible-galaxy collection list | grep nimbus
+  ansible-playbook act11/motd.yml
+  ```
+
+  **Commentary.** The role didn't change. Not one line of `tasks/main.yml`,
+  not the template, not the defaults. What changed is that it now has an
+  *address* — `nimbus.infra.nimbus_motd` — and that address has a namespace
+  nobody else can claim and a version somebody else can pin.
+
+  That's the whole idea, and it's why the FQCNs you've been typing since act
+  4 look the way they do. `ansible.builtin.copy` isn't verbose for its own
+  sake: it says which package the module came from, which means two packages
+  can both ship a `copy` and neither one wins by accident. You've been
+  consuming that guarantee all campaign. Now you're offering it.
+
+debrief: |
+  > **sam:** so `nimbus.infra.nimbus_motd` is the same role. it just has a
+  > surname now.
+  >
+  > **dana:** it has a surname, an address and a version number. that's
+  > three more things than a folder has.
+  >
+  > **carol:** and Meridian can pin it. I've already been asked twice this
+  > morning what our versioning policy is, and "we don't have versions" is
+  > not an answer I enjoyed giving.
+  >
+  > **priya:** what else goes in it?
+  >
+  > **dana:** everything we've written that isn't a playbook. the custom
+  > module from act 7, and two things we haven't built yet.
+
+  What you learned: the `ansible_collections/<namespace>/<name>/` layout and
+  why that middle directory is mandatory, `galaxy.yml` as the manifest,
+  `collections_path` adding to rather than replacing the search path, roles
+  addressed by FQCN, and what a namespace and a version actually buy you.
+
+autoplay:
+  files:
+    ansible.cfg: |
+      [defaults]
+      inventory = inventory
+      host_key_checking = False
+      retry_files_enabled = False
+      interpreter_python = auto_silent
+      roles_path = roles
+      collections_path = collections
+      vault_password_file = .vault_pass
+      fact_caching = jsonfile
+      fact_caching_connection = .facts_cache
+      library = library
+      forks = 15
+      callbacks_enabled = ansible.posix.profile_tasks
+
+      [ssh_connection]
+      pipelining = True
+    collections/ansible_collections/nimbus/infra/galaxy.yml: |
+      ---
+      namespace: nimbus
+      name: infra
+      version: 1.0.0
+      readme: README.md
+      authors:
+        - Nimbus Labs ops
+      description: Nimbus Labs infrastructure roles and plugins.
+      license_file: LICENSE
+      tags: [infrastructure, linux]
+      repository: https://example.invalid/nimbus/infra
+      build_ignore: []
+    collections/ansible_collections/nimbus/infra/README.md: |
+      # nimbus.infra
+
+      Nimbus Labs infrastructure collection: roles and plugins we ship to
+      ourselves and to partners.
+    collections/ansible_collections/nimbus/infra/roles/nimbus_motd/defaults/main.yml: |
+      ---
+      motd_text: "Nimbus Labs — managed by Ansible. Changes here are overwritten."
+    collections/ansible_collections/nimbus/infra/roles/nimbus_motd/tasks/main.yml: |
+      ---
+      - name: Message of the day
+        ansible.builtin.copy:
+          dest: /etc/motd
+          content: "{{ motd_text }}\n"
+          mode: "0644"
+    act11/motd.yml: |
+      ---
+      - name: Fleet MOTD, from our own collection
+        hosts: all
+        become: true
+        roles:
+          - nimbus.infra.nimbus_motd
+  commands:
+    - "ansible-playbook act11/motd.yml"
