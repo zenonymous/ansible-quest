@@ -20,7 +20,7 @@ environment is load-bearing, not incidental — see "Environment gotchas".
 ./setup.sh --no-smoke            # skip the smoke test
 
 tests/e2e.sh                     # fresh setup + unit tests + autoplay acts 1-2
-tests/e2e.sh all                 # ... + autoplay ALL 38 missions (~15 min; the only full check)
+tests/e2e.sh all                 # ... + autoplay ALL 44 missions (~20 min; the only full check)
 
 # Unit tests (no Docker needed): schema, state machine, compose gen, check runners
 ~/.ansible-quest/venv/bin/python -m pytest tests -q
@@ -76,8 +76,10 @@ truth for valid check types.
 `ansible.cfg`, roles, and `group_vars` the previous ones built. `quest reset`
 rebuilds containers but never touches workspace files.
 
-**`docker/`** — `Dockerfile.base` (Debian 13 + systemd + sshd + `deploy` user)
-and `apt-99-nimbus-nginx`, an apt hook baked into the image (see gotchas).
+**`docker/`** — `Dockerfile.base` (Debian 13 + systemd + sshd + `deploy` user
++ **`ansible-core` and `git`**, because Act 8 runs `ansible-pull` *on* the
+fleet) and `apt-99-nimbus-nginx`, an apt hook baked into the image (see
+gotchas).
 
 ## Verifying changes
 
@@ -86,6 +88,12 @@ and `apt-99-nimbus-nginx`, an apt hook baked into the image (see gotchas).
 a check that "looks right" can still be vacuous or wrong against real Debian 13
 state. After editing a mission, run its autoplay. After anything that could
 ripple across the campaign, run `tests/e2e.sh all`.
+
+`autoplay.py --acts N` starts from an **empty** workspace — it plays only the
+selected acts, so a late act run that way has no `ansible.cfg` and no
+`inventory/` and every playbook silently targets no hosts. Only `--mission X`
+materializes prior missions' files. Use `--mission` (or `e2e.sh all`) to check
+anything past act 2.
 
 `autoplay.py --mission X` materializes prior missions' **files** into a shared
 workspace but does **not** replay their **commands** (no `chmod +x` on the
@@ -117,7 +125,7 @@ README's Troubleshooting and mission-author sections.
   PID 1 in the containers is why. `setup.sh`'s smoke test verifies the whole
   nested chain before anything depends on it.
 
-## Four traps mission content falls into (none visible in the YAML)
+## Six traps mission content falls into (none visible in the YAML)
 
 1. **A check Debian already satisfies proves nothing.** The autoplayer's
    negative gate only needs *one* failing pre-solution check, so another can be
@@ -129,7 +137,20 @@ README's Troubleshooting and mission-author sections.
    `group_vars` must live beside the inventory (not the repo root) to be seen
    by playbooks in subdirectories, and `roles_path = roles` becomes required
    for playbooks outside the repo root.
-4. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
+4. **Two code paths, one policy.** Act 8 ships the healing logic twice — pushed
+   (`act8/heal.yml`) and pulled (`act8/selfheal/local.yml`, run by a 30s timer
+   on every box). A guardrail added to one and not the other is invisible to
+   every check that only runs a playbook: the clock quietly undoes it seconds
+   later. Mission act8-06 exists partly to make that failure mode visible.
+5. **`Type=simple` starts always "succeed".** systemd considers a
+   `Type=simple` unit started as soon as it forks, so a unit whose ExecStart
+   binary is missing reports success and fails a moment later — a staged
+   "unfixable service" needs `Type=exec` (act 8 uses it) or the `block/rescue`
+   it's meant to exercise never triggers. Likewise `systemctl mask` silently
+   does nothing when the unit file physically lives in `/etc/systemd/system`
+   (the mask symlink's own path), so act 8 stages units in
+   `/usr/lib/systemd/system`.
+6. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
    arrive at whatever pip resolves. Molecule ≥ 6 dropped auto-injection of
    `ANSIBLE_ROLES_PATH`, so role scenarios must set it. Only `e2e.sh all`
    catches this class.

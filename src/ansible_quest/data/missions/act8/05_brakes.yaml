@@ -1,0 +1,383 @@
+id: act8-05
+act: 8
+n: 5
+title: "Brakes"
+concept: "Guardrails: maintenance windows with meta end_host, block/rescue escalation, and degrading gracefully instead of fighting forever"
+hosts: [web01, web02, web03, db01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: web03
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+  # web02: an ordinary casualty — restarting fixes it
+  - host: web02
+    cmd: |
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+  # web03: marcus is physically working on this box right now. He did it
+  # properly — stopped the unit, masked it, and raised the flag — so a
+  # healer with no brakes can't actually start it; it can only prove it
+  # tried, by escalating a box that was never broken.
+  - host: web03
+    cmd: |
+      mkdir -p /etc/nimbus
+      printf 'marcus, disk swap, do not automate me\n' > /etc/nimbus/maintenance
+      systemctl stop nimbus-agent
+      systemctl mask nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+  # db01: the agent binary is GONE. no amount of restarting conjures a file.
+  - host: db01
+    cmd: |
+      mkdir -p /etc/systemd/system/nimbus-agent.service.d
+      printf '[Service]\nRestart=no\n' > /etc/systemd/system/nimbus-agent.service.d/override.conf
+      systemctl daemon-reload
+      systemctl stop nimbus-agent
+      rm -f /opt/nimbus/bin/nimbus-agent /var/lib/nimbus/heartbeat
+
+briefing: |
+  > **#ops-fires** — 16:20
+  >
+  > **marcus:** WHO RESTARTED THE AGENT ON WEB03. I had that box open. I
+  > am holding a disk. the disk is in my HAND.
+  >
+  > **dana:** …the robot did.
+  >
+  > **marcus:** the robot doesn't know I'm here!
+  >
+  > **dana:** no. it doesn't. that's on us.
+  >
+  > **bob:** also, separately, db01 has been in a restart loop since
+  > lunch. someone wiped the agent binary during the disk swap and our
+  > lovely new healer has been faithfully starting a service that cannot
+  > start, roughly nine hundred times. the journal is four gigabytes.
+  >
+  > **priya:** so it hurt a human who was working, and it fought a wall
+  > until the wall won. both of those are the same bug: automation with
+  > no idea when to stop.
+  >
+  > **dana:** brakes, then. three of them. it must know when a human has
+  > claimed a box and keep its hands off. it must give up after a genuine
+  > failure and *escalate* to a person instead of retrying forever. and
+  > one sick box must not stop it from healing the others — degrade,
+  > don't die.
+
+  The most important thing an automated system knows is when *not* to act.
+
+explainer: |
+  **Brake one: `meta: end_host`.** Sometimes the right answer for a host is
+  "not today". You could hang `when:` off every task, but there's a cleaner
+  way to say *stop processing this box entirely*:
+
+  ```yaml
+  - name: Is this box in a maintenance window?
+    ansible.builtin.stat:
+      path: /etc/nimbus/maintenance
+    register: maint
+
+  - name: Then hands off — a human is working here
+    ansible.builtin.meta: end_host
+    when: maint.stat.exists
+  ```
+
+  `end_host` ends *this play* for *this host only*; everyone else carries
+  on. Everything after it is skipped, so you can't forget a `when:` on task
+  eleven and undo the brake. Note the flag lives **on the box**, not in your
+  inventory: marcus can claim a machine by touching a file on it, without a
+  pull request, at 2am, with one hand full of disk.
+
+  **Brake two: `block`/`rescue` for the things that won't be fixed.** You met
+  this in act 6 as error handling. Here it's a *policy*: try to heal; if the
+  heal genuinely fails, stop trying and tell a human.
+
+  ```yaml
+  - name: Try to heal it, escalate if it won't
+    when: agent_state.stdout != 'active'
+    block:
+      - name: Start it
+        ansible.builtin.systemd_service:
+          name: nimbus-agent
+          state: started
+        register: healed
+      # ...record the intervention
+    rescue:
+      - name: This one needs a human
+        ansible.builtin.lineinfile:
+          path: /var/log/nimbus/escalations.log
+          line: "{{ inventory_hostname }}: nimbus-agent will not start — ESCALATED"
+          create: true
+          mode: "0644"
+        delegate_to: monitor01
+  ```
+
+  A `when:` on a `block` applies to every task inside it — so healthy boxes
+  skip the whole apparatus, and only genuinely-broken ones can reach the
+  rescue.
+
+  **Brake three: `rescue` means the play survives.** This is the part people
+  miss. A rescued failure is *handled*: the host keeps going, the play ends
+  green, and `ansible-playbook` exits 0. That's what lets one hopeless box
+  coexist with a healthy fleet — the recap shows `rescued=1`, the escalation
+  log names the box, a human picks it up in the morning, and the other four
+  machines got healed anyway. Automation that halts the whole run on the
+  first unfixable thing isn't safe, it's just brittle in a different
+  direction.
+
+  **The distinction that makes all three coherent:** *can't* and *shouldn't*
+  are different answers and deserve different destinations. A box that
+  **can't** be healed is an escalation — a human must look. A box that
+  **shouldn't** be touched is silence — no fix, no alert, no line in the
+  log, because nothing is wrong. Send a maintenance window to the
+  escalation queue and you've just built a pager that cries wolf, which is
+  how teams learn to ignore pagers.
+
+objectives:
+  - "Extend `~/nimbus/act8/heal.yml` with a maintenance brake: a box carrying `/etc/nimbus/maintenance` is left completely alone via `meta: end_host`"
+  - "Wrap the healing in `block`/`rescue`: if the service genuinely refuses to start, write `{{ inventory_hostname }}` and the reason to `/var/log/nimbus/escalations.log` on monitor01 instead of retrying"
+  - "web02 (ordinarily broken) gets healed and audited as before"
+  - "web03 (in maintenance) is untouched: still stopped, and it appears in NO log — not the audit, not the escalations"
+  - "db01 (agent binary gone) is escalated once, by name"
+  - "The whole run exits 0 — one unfixable box must not stop the fleet from being healed — and a second run still reports `changed=0`"
+
+hints:
+  - "Order matters: the maintenance stat + `meta: end_host` go FIRST, before the probe, so a claimed box never even gets looked at. Then the probe, then a `block:` carrying the `when:` that used to sit on the start task, with the audit line inside it and the escalation in `rescue:`. See the three cases first: `ansible all -m command -a 'systemctl is-active nimbus-agent' --become`"
+  - "If web03 shows up in a log, your end_host is after something that writes, or it's a `when:` on individual tasks and one of them slipped through. If the whole run dies on db01 instead of continuing, your rescue isn't attached to the same block (or there's a `failed_when` making it fatal anyway). If the run exits non-zero, check the recap: `rescued=1, failed=0` is success — `failed=1` means nothing caught it."
+  - |
+    The escalation half, exactly:
+    ```yaml
+      rescue:
+        - name: This one needs a human
+          ansible.builtin.lineinfile:
+            path: /var/log/nimbus/escalations.log
+            line: "{{ inventory_hostname }}: nimbus-agent will not start — ESCALATED to a human"
+            create: true
+            mode: "0644"
+          delegate_to: monitor01
+    ```
+    and the brake is `ansible.builtin.meta: end_host` with `when: maint.stat.exists`.
+
+checks:
+  - id: ordinary-casualty-healed
+    desc: "web02 — plainly broken, plainly fixable — is running again"
+    type: service_active
+    host: web02
+    service: nimbus-agent
+    fail: "bob: web02 was the easy one and it's still down. The brakes are supposed to stop the healer touching the wrong boxes, not stop it working."
+  - id: maintenance-respected
+    desc: "web03 is in a maintenance window and was left alone"
+    type: command
+    host: web03
+    cmd: "systemctl is-active nimbus-agent; test \"$(systemctl is-active nimbus-agent)\" != active"
+    expect: {rc: 0}
+    fail: "marcus: THE ROBOT TOUCHED WEB03 AGAIN. There is a file at /etc/nimbus/maintenance that means 'a human is holding this machine'. Stat it first, `meta: end_host` if it's there, and let me finish."
+  - id: maintenance-is-silent
+    desc: "the box under maintenance appears in no log at all"
+    type: command
+    host: monitor01
+    cmd: "! grep -q web03 /var/log/nimbus/escalations.log /var/log/nimbus/heal-audit.log 2>/dev/null"
+    expect: {rc: 0}
+    fail: "dana: web03 turns up in a log. A maintenance window isn't an incident — it's a box we deliberately aren't managing right now. No fix, no alert, no line. Silence."
+  - id: hopeless-box-escalated
+    desc: "db01 can't be healed, so it's escalated to a human by name"
+    type: file_contains
+    host: monitor01
+    path: /var/log/nimbus/escalations.log
+    patterns: ["db01.*(ESCALAT|escalat)"]
+    fail: "bob: db01's agent binary is gone — no restart will ever fix it — and nothing escalated. That's the `rescue:` half of the block: when the heal genuinely fails, stop retrying and write down who needs a human."
+  - id: run-degrades-gracefully
+    desc: "the run exits 0 despite db01 being unfixable, and rescues rather than fails"
+    type: local_command
+    cmd: "ansible-playbook act8/heal.yml"
+    timeout: 400
+    expect:
+      rc: 0
+      stdout_regex: "db01\\s+:\\s+ok=\\d+.*rescued=1\\s+ignored=0"
+    fail: "dana: the run should finish green with db01 showing rescued=1, failed=0. If ansible-playbook exits non-zero, one sick box is taking the whole nightly run down with it — and tomorrow nobody heals anything."
+  - id: brakes-are-idempotent
+    desc: "a second run still changes nothing"
+    type: playbook_idempotent
+    playbook: "act8/heal.yml"
+    timeout: 600
+    fail: "dana: not changed=0 on the second run. The escalation line is written with lineinfile so re-recording the same escalation is a no-op — if it's an `echo >>` or carries a timestamp, every run reports changes and the log grows forever."
+
+solution: |
+  `~/nimbus/act8/heal.yml` (the `hosts: all` play, brakes added):
+  ```yaml
+  - name: Heal what's broken, respect the brakes
+    hosts: all
+    become: true
+    tasks:
+      - name: Is this box in a maintenance window?
+        ansible.builtin.stat:
+          path: /etc/nimbus/maintenance
+        register: maint
+
+      - name: Then hands off — a human is working here
+        ansible.builtin.meta: end_host
+        when: maint.stat.exists
+
+      - name: Is the agent running?  # noqa: command-instead-of-module
+        ansible.builtin.command: systemctl is-active nimbus-agent
+        register: agent_state
+        changed_when: false
+        failed_when: false
+
+      - name: Try to heal it, escalate if it won't
+        when: agent_state.stdout != 'active'
+        block:
+          - name: Start it
+            ansible.builtin.systemd_service:
+              name: nimbus-agent
+              state: started
+            register: healed
+
+          - name: Record the intervention  # noqa: no-handler
+            ansible.builtin.lineinfile:
+              path: /var/log/nimbus/heal-audit.log
+              line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+              create: true
+              mode: "0644"
+            delegate_to: monitor01
+            when: healed is changed
+        rescue:
+          - name: This one needs a human
+            ansible.builtin.lineinfile:
+              path: /var/log/nimbus/escalations.log
+              line: "{{ inventory_hostname }}: nimbus-agent will not start — ESCALATED to a human"
+              create: true
+              mode: "0644"
+            delegate_to: monitor01
+  ```
+
+  ```bash
+  ansible-playbook act8/heal.yml     # exits 0: web02 healed, web03 skipped, db01 rescued
+  ansible monitor01 -m command -a 'cat /var/log/nimbus/escalations.log' --become
+  ```
+
+  **Commentary.** Look at the recap after that run: `changed`, `skipped` and
+  `rescued` are all non-zero and the exit code is 0. That's not the
+  playbook getting away with something — that's it describing a fleet
+  honestly. Three boxes needed three different responses and the automation
+  gave each of them the right one.
+
+  The maintenance flag being a *file on the box* is a deliberate design
+  choice worth stealing. Anything a human might need at 2am, while stressed,
+  with one hand, must not require an edit to a repo that a robot reads on a
+  schedule. `touch /etc/nimbus/maintenance` is a brake a person can reach.
+  The best guardrails are the ones nobody has to ask permission to use.
+
+debrief: |
+  > **marcus:** I touched the file, I swapped the disk, I removed the
+  > file. it left me alone the whole time and started managing the box
+  > again the second I was done. I would like to formally withdraw the
+  > word "robot" as an insult.
+  >
+  > **bob:** db01 escalated once. ONCE. one line, my name on it, and then
+  > silence until I fixed it. the journal is a normal size. I have my
+  > disk space and my dignity back.
+  >
+  > **carol:** "automated remediation includes documented suppression
+  > windows and escalation paths for failures." that's three separate
+  > Meridian controls answered by one playbook.
+  >
+  > **priya:** so what's left?
+  >
+  > **dana:** it's five files and a stack of systemd units that only work
+  > because the new hire remembers what order to run them in. hand it to
+  > sam without a phone call. that's what's left.
+
+  What you learned: `meta: end_host` as an unmissable brake, human-reachable
+  maintenance flags, `block`/`rescue` as an escalation policy, why a rescued
+  failure keeps the run green, and the difference between *can't* (escalate)
+  and *shouldn't* (silence).
+
+autoplay:
+  files:
+    act8/heal.yml: |
+      ---
+      - name: Somewhere to keep the receipts
+        hosts: monitor01
+        become: true
+        gather_facts: false
+        tasks:
+          - name: Audit home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+      - name: Heal what's broken, respect the brakes
+        hosts: all
+        become: true
+        tasks:
+          - name: Is this box in a maintenance window?
+            ansible.builtin.stat:
+              path: /etc/nimbus/maintenance
+            register: maint
+
+          - name: Then hands off — a human is working here
+            ansible.builtin.meta: end_host
+            when: maint.stat.exists
+
+          - name: Is the agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: Try to heal it, escalate if it won't
+            when: agent_state.stdout != 'active'
+            block:
+              - name: Start it
+                ansible.builtin.systemd_service:
+                  name: nimbus-agent
+                  state: started
+                register: healed
+
+              - name: Record the intervention  # noqa: no-handler
+                ansible.builtin.lineinfile:
+                  path: /var/log/nimbus/heal-audit.log
+                  line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+                  create: true
+                  mode: "0644"
+                delegate_to: monitor01
+                when: healed is changed
+            rescue:
+              - name: This one needs a human
+                ansible.builtin.lineinfile:
+                  path: /var/log/nimbus/escalations.log
+                  line: "{{ inventory_hostname }}: nimbus-agent will not start — ESCALATED to a human"
+                  create: true
+                  mode: "0644"
+                delegate_to: monitor01
+  commands:
+    - "ansible-playbook act8/heal.yml"

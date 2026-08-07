@@ -1,0 +1,518 @@
+id: act8-04
+act: 8
+n: 4
+title: "The Clock and the Doorbell"
+concept: "Unattended convergence: systemd timers for the baseline, socket activation as an event trigger, and where Event-Driven Ansible fits"
+hosts: [web01, web02, db01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+
+briefing: |
+  > **#ops-fires** — 14:05
+  >
+  > **priya:** last question in this series, and then I'll leave you
+  > alone. who starts it?
+  >
+  > **sam:** …nobody. that's the answer, isn't it. that's been the answer
+  > for three days.
+  >
+  > **dana:** two mechanisms, and you need both. one, a **clock**: every
+  > box re-runs the policy on a schedule, forever, whether or not anything
+  > is wrong. that's not a fix, that's *continuous correctness* — drift
+  > gets erased on a timetable, including drift nobody noticed.
+  >
+  > **dana:** two, a **doorbell**: when the monitor sees something break,
+  > it should not have to wait for the next tick. an event arrives, the
+  > box converges immediately.
+  >
+  > **marcus:** so I need to write an HTTP server. in python. on every
+  > box. that runs as root and executes things. I want it on the record
+  > that I hate this.
+  >
+  > **dana:** you're not writing anything. systemd has been able to
+  > answer the door since 2010 and every one of these boxes already runs
+  > it. no daemon of ours, no port bound by our code, no python.
+  >
+  > **carol:** I want to hear more about "no code of ours listening on a
+  > port", because that was going to be my entire objection.
+
+  The clock makes the fleet correct *eventually*. The doorbell makes it
+  correct *now*. Today nobody starts anything ever again.
+
+explainer: |
+  **A timer is a unit that starts another unit.** You already deployed the
+  runner (`nimbus-selfheal.service`); a `.timer` of the same name is how you
+  make it fire on its own:
+
+  ```ini
+  [Unit]
+  Description=Run nimbus self-heal periodically
+
+  [Timer]
+  OnBootSec=15s              # first run, shortly after boot
+  OnUnitActiveSec=30s        # then this long after each run finishes
+  AccuracySec=1s             # don't let systemd batch it for power saving
+
+  [Install]
+  WantedBy=timers.target
+  ```
+
+  Matching names (`nimbus-selfheal.timer` → `nimbus-selfheal.service`) is the
+  convention that means you don't have to say `Unit=` at all. `systemctl
+  list-timers` then shows you the whole schedule of a box — which, unlike a
+  crontab, is introspectable, has logs in the journal, and can depend on
+  other units.
+
+  (Our 30 seconds is a teaching speed. Real fleets run continuous
+  convergence every 5–30 minutes; the tick rate is a tradeoff between how
+  fast drift disappears and how much load you're willing to spend on being
+  told nothing is wrong.)
+
+  **Socket activation is the doorbell — and you write no server.** systemd
+  can hold a listening port for you and start a unit when someone connects:
+
+  ```ini
+  # nimbus-trigger.socket
+  [Socket]
+  ListenStream=9000
+  Accept=yes                 # one connection -> one short-lived handler
+
+  [Install]
+  WantedBy=sockets.target
+  ```
+  ```ini
+  # nimbus-trigger@.service   ← note the @: this is a TEMPLATE unit
+  [Service]
+  Type=oneshot
+  ExecStart=/usr/bin/systemctl start --no-block nimbus-selfheal.service
+  StandardInput=socket
+  ```
+
+  Now a TCP connection to port 9000 *is* the event. systemd owns the socket,
+  so there is no long-running program of yours to exploit, crash or patch —
+  it starts a unit and gets out of the way. `--no-block` matters too: the
+  trigger hands off and returns instead of holding the connection open for
+  the whole convergence run.
+
+  **`Accept=yes` is not a detail, it's the difference between working and
+  looping.** With `Accept=no`, systemd hands the *listening* socket to your
+  service and expects that service to accept the connection itself. Ours
+  doesn't — it just runs `systemctl start` and exits — so the connection
+  stays pending, the socket looks readable again, systemd starts the handler
+  again, and about five times later systemd gives up with
+  `start-limit-hit` and your doorbell is dead until someone resets it.
+  `Accept=yes` makes systemd do the accepting and spawn one instance
+  *per connection* (that's what the `@` is for), which is exactly the
+  lifecycle a doorbell wants.
+
+  **Poll and event are not competitors.** The clock is your floor: it fixes
+  the things nobody detected, including the detector itself being broken.
+  The doorbell is your ceiling on latency: it collapses "up to 30 seconds"
+  into "about four". Ship only the clock and you're slow; ship only the
+  doorbell and one silent failure in your alerting means drift lives
+  forever. The pattern is universal — a reconciliation loop plus an event to
+  wake it early is how Kubernetes controllers work too.
+
+  **Where the real EDA fits.** Red Hat ships **Event-Driven Ansible**
+  (`ansible-rulebook`) for exactly this job, with sources and conditions
+  instead of a socket unit:
+
+  ```yaml
+  - name: Heal on alert
+    hosts: all
+    sources:
+      - ansible.eda.webhook: {host: 0.0.0.0, port: 5000}
+    rules:
+      - name: Restart the agent when the monitor complains
+        condition: event.payload.alert == "nimbus-agent down"
+        action:
+          run_playbook: {name: act8/heal.yml}
+  ```
+
+  Same three ideas you're building by hand: a **source** of events, a
+  **condition** that decides, an **action** that converges. It's worth
+  recognising in the wild — and worth knowing that on a box that already
+  runs systemd, the 12-line version needs no new daemon, no JVM, and no
+  additional thing that can be down at 3am.
+
+objectives:
+  - "Extend `~/nimbus/act8/publish.yml` so it also deploys, to every box, a `nimbus-selfheal.timer` (first run ~15s after boot, then every 30s) — enabled and started"
+  - "…and a `nimbus-trigger.socket` listening on TCP 9000 with `Accept=yes`, plus the **template** unit `nimbus-trigger@.service` it spawns per connection, which starts the self-heal run with `--no-block`"
+  - "Unit files change → systemd is told: a `daemon_reload` handler, not a hope"
+  - "The clock works: stop a box's agent and touch nothing — it comes back on its own within about half a minute"
+  - "The doorbell works: with the timer stopped, a single TCP connection to port 9000 makes the box converge in seconds"
+  - "`ansible-playbook act8/publish.yml` still reports `changed=0` on a second run"
+
+hints:
+  - "Everything goes in the `hosts: all` play you already have: three more `copy` tasks (timer, socket, trigger service) all notifying the same daemon-reload handler, then two `systemd_service` tasks that enable+start `nimbus-selfheal.timer` and `nimbus-trigger.socket`. Watch it work with `ansible all -m command -a 'systemctl list-timers nimbus-selfheal.timer' --become`."
+  - "If the timer never fires, check `systemctl list-timers` on the box — a timer with no matching `.service` name and no `Unit=` has nothing to start, and a timer that was copied but never `daemon_reload`ed is invisible to systemd. If the socket refuses connections, it isn't enabled (`sockets.target`, not `multi-user.target`). If the doorbell works once and then goes dead, read `journalctl -u 'nimbus-trigger*'` — `start-limit-hit` means the handler was started over and over for one connection, which is what `Accept=no` does when the handler never accepts. If a connection hangs instead of returning, your trigger is missing `--no-block`. And if a knock sometimes seems to do nothing: `systemctl start` on a run that's *already in flight* joins the running job rather than queueing a fresh one, so a doorbell rung during a convergence is answered by that convergence — which had already looked at the thing you just broke."
+  - |
+    The trigger pair, exactly:
+    ```ini
+    # nimbus-trigger.socket
+    [Unit]
+    Description=Nimbus self-heal doorbell
+    [Socket]
+    ListenStream=9000
+    Accept=yes
+    [Install]
+    WantedBy=sockets.target
+    ```
+    ```ini
+    # nimbus-trigger@.service      (the @ makes it a template: one per connection)
+    [Unit]
+    Description=Nimbus self-heal doorbell handler
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/bin/systemctl start --no-block nimbus-selfheal.service
+    StandardInput=socket
+    ```
+
+checks:
+  - id: clock-installed
+    desc: "every box has the self-heal timer enabled"
+    type: service_enabled
+    hosts: [all]
+    service: nimbus-selfheal.timer
+    fail: "dana: a box has no enabled nimbus-selfheal.timer. Enabled AND started — an enabled timer that was never started only begins ticking at the next boot, which on a server is a synonym for never."
+  - id: doorbell-listening
+    desc: "every box answers on the trigger port"
+    type: port
+    hosts: [all]
+    port: 9000
+    fail: "marcus: nothing is listening on 9000 on a box. That's systemd's socket unit — `WantedBy=sockets.target`, enabled and started. (Nothing of ours is listening, which was the entire point.)"
+  - id: clock-heals-unattended
+    desc: "a broken box repairs itself with nobody doing anything at all"
+    type: command
+    host: web02
+    cmd: "systemctl is-enabled nimbus-selfheal.timer >/dev/null 2>&1 || exit 1; systemctl stop nimbus-agent && timeout 90 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 3; done' && systemctl is-active nimbus-agent"
+    timeout: 150
+    expect: {rc: 0, stdout_regex: "^active$"}
+    fail: "sam: I killed web02's agent and waited two and a half minutes. Nothing came for it. The timer isn't firing — `systemctl list-timers` on the box shows whether it's scheduled, and `journalctl -u nimbus-selfheal` shows what happened when it ran."
+  - id: doorbell-heals-on-demand
+    desc: "with the clock stopped, one connection to port 9000 converges the box"
+    type: command
+    host: db01
+    cmd: |
+      systemctl is-active nimbus-trigger.socket >/dev/null 2>&1 || exit 1
+      systemctl stop nimbus-selfheal.timer
+      timeout 60 bash -c 'while systemctl is-active nimbus-selfheal.service >/dev/null 2>&1; do sleep 1; done'
+      systemctl stop nimbus-agent
+      timeout 5 curl -s telnet://127.0.0.1:9000 >/dev/null 2>&1 || true
+      timeout 45 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 2; done'
+      rc=$?
+      systemctl start nimbus-selfheal.timer
+      test $rc -eq 0 && systemctl is-active nimbus-agent
+    timeout: 120
+    expect: {rc: 0, stdout_regex: "^active$"}
+    fail: "marcus: I stopped db01's timer so only the doorbell could answer, broke the agent, and knocked on 9000. Nobody came. The socket must Accept=yes and spawn nimbus-trigger@.service, which starts nimbus-selfheal — check `journalctl -u 'nimbus-trigger*'` right after knocking."
+  - id: deploy-still-idempotent
+    desc: "deploying the whole self-healing system twice changes nothing"
+    type: playbook_idempotent
+    playbook: "act8/publish.yml"
+    timeout: 600
+    fail: "dana: publish.yml lost its idempotence when it grew. Unit files deployed with `copy` are idempotent by content; the usual culprits are a handler firing every run or a `command` that got added without a guard."
+
+solution: |
+  Add to the `hosts: all` play of `~/nimbus/act8/publish.yml` (full file in
+  this mission's autoplay block):
+
+  ```yaml
+      - name: The clock
+        ansible.builtin.copy:
+          dest: /etc/systemd/system/nimbus-selfheal.timer
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Run nimbus self-heal periodically
+
+            [Timer]
+            OnBootSec=15s
+            OnUnitActiveSec=30s
+            AccuracySec=1s
+
+            [Install]
+            WantedBy=timers.target
+        notify: Reload systemd
+
+      - name: The doorbell
+        ansible.builtin.copy:
+          dest: /etc/systemd/system/nimbus-trigger.socket
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Nimbus self-heal doorbell
+
+            [Socket]
+            ListenStream=9000
+            Accept=yes
+
+            [Install]
+            WantedBy=sockets.target
+        notify: Reload systemd
+
+      - name: Who answers the doorbell
+        ansible.builtin.copy:
+          dest: /etc/systemd/system/nimbus-trigger@.service
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Nimbus self-heal doorbell handler
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/bin/systemctl start --no-block nimbus-selfheal.service
+            StandardInput=socket
+        notify: Reload systemd
+
+      - name: Wind the clock
+        ansible.builtin.systemd_service:
+          name: nimbus-selfheal.timer
+          enabled: true
+          state: started
+          daemon_reload: true
+
+      - name: Connect the doorbell
+        ansible.builtin.systemd_service:
+          name: nimbus-trigger.socket
+          enabled: true
+          state: started
+  ```
+
+  ```bash
+  ansible-playbook act8/publish.yml
+  ansible web02 -m systemd_service -a 'name=nimbus-agent state=stopped' --become
+  # ...wait, do nothing, and watch it come back:
+  ansible web02 -m command -a 'systemctl is-active nimbus-agent' --become
+  # or ring the doorbell instead of waiting:
+  ansible web02 -m command -a 'curl -s -m 2 telnet://127.0.0.1:9000' --become
+  ```
+
+  **Commentary.** You just built a reconciliation loop, and it's worth
+  naming the property that makes it safe to leave running forever: the loop
+  is driven by *desired state*, not by *events it must not miss*. If the
+  doorbell never rings, the clock still converges. If ten events arrive at
+  once, the tenth run finds nothing to do. Systems built the other way —
+  where each event triggers a specific fix — have to solve delivery
+  guarantees, ordering and deduplication, which is a career's worth of
+  distributed-systems pain that idempotence quietly deletes.
+
+  The socket unit deserves its own note. "Add a webhook receiver" normally
+  means a long-running process, written by you, listening as root, that you
+  now own forever: patching, restarting, monitoring, and explaining to
+  Carol. systemd already holds ports for a living. The most secure service
+  is the one you didn't write.
+
+debrief: |
+  > **carol:** let me confirm what I'm looking at. the thing listening on
+  > the network is systemd. the thing that decides is a playbook in git.
+  > the thing that runs it is the box itself. there is no daemon of ours
+  > in this picture at all.
+  >
+  > **dana:** correct.
+  >
+  > **carol:** I've been doing security for eleven years and that is the
+  > first architecture diagram that has ever made me happy.
+  >
+  > **sam:** I broke web02 nine times this afternoon. I got bored before
+  > it did.
+  >
+  > **priya:** so we're done? nobody gets paged?
+  >
+  > **dana:** …almost. right now this thing will restart a service during
+  > a planned maintenance window, and if a box is broken in a way
+  > restarting can't fix, it will keep restarting it until the heat death
+  > of the universe. it needs brakes before it needs anything else.
+
+  What you learned: systemd timers as continuous convergence, socket
+  activation as a zero-code event trigger, why poll and event complement
+  rather than replace each other, and what `ansible-rulebook` does when you
+  meet it in the wild.
+
+autoplay:
+  files:
+    act8/publish.yml: |
+      ---
+      - name: Publish the healing policy the fleet pulls
+        hosts: monitor01
+        become: true
+        tasks:
+          - name: Repo home
+            ansible.builtin.file:
+              path: /srv/nimbus-selfheal
+              state: directory
+              mode: "0755"
+
+          - name: It is a git repo  # noqa: command-instead-of-module
+            ansible.builtin.command: git init -q /srv/nimbus-selfheal
+            args:
+              creates: /srv/nimbus-selfheal/.git
+
+          - name: The policy itself
+            ansible.builtin.copy:
+              src: selfheal/local.yml
+              dest: /srv/nimbus-selfheal/local.yml
+              mode: "0644"
+
+          - name: The inventory the boxes find themselves in
+            ansible.builtin.copy:
+              src: selfheal/inventory
+              dest: /srv/nimbus-selfheal/inventory
+              mode: "0644"
+
+          - name: Commit whatever changed  # noqa: command-instead-of-module
+            ansible.builtin.shell: |
+              git add -A
+              git diff --cached --quiet && echo NOCHANGE || \
+                git -c user.name=nimbus -c user.email=ops@nimbus.test commit -qm "self-heal policy"
+            args:
+              chdir: /srv/nimbus-selfheal
+            register: commit
+            changed_when: "'NOCHANGE' not in commit.stdout"
+
+          - name: The daemon that serves it
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-git.service
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal config repo
+                After=network.target
+
+                [Service]
+                ExecStart=/usr/lib/git-core/git-daemon --reuseaddr --base-path=/srv --export-all
+                Restart=always
+
+                [Install]
+                WantedBy=multi-user.target
+            notify: Restart git daemon
+
+          - name: Serving
+            ansible.builtin.systemd_service:
+              name: nimbus-git
+              state: started
+              enabled: true
+              daemon_reload: true
+
+        handlers:
+          - name: Restart git daemon
+            ansible.builtin.systemd_service:
+              name: nimbus-git
+              state: restarted
+              daemon_reload: true
+
+      - name: Every box heals itself, on a clock and on demand
+        hosts: all
+        become: true
+        tasks:
+          - name: The self-heal runner
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-selfheal.service
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal run (ansible-pull)
+                After=network.target
+
+                [Service]
+                Type=oneshot
+                ExecStart=/usr/bin/ansible-pull -U git://monitor01/nimbus-selfheal -d /var/lib/nimbus/pull -i inventory local.yml
+            notify: Reload systemd
+
+          - name: The clock
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-selfheal.timer
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Run nimbus self-heal periodically
+
+                [Timer]
+                OnBootSec=15s
+                OnUnitActiveSec=30s
+                AccuracySec=1s
+
+                [Install]
+                WantedBy=timers.target
+            notify: Reload systemd
+
+          - name: The doorbell
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-trigger.socket
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal doorbell
+
+                [Socket]
+                ListenStream=9000
+                Accept=yes
+
+                [Install]
+                WantedBy=sockets.target
+            notify: Reload systemd
+
+          - name: Who answers the doorbell
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-trigger@.service
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal doorbell handler
+
+                [Service]
+                Type=oneshot
+                ExecStart=/usr/bin/systemctl start --no-block nimbus-selfheal.service
+                StandardInput=socket
+            notify: Reload systemd
+
+          - name: Wind the clock
+            ansible.builtin.systemd_service:
+              name: nimbus-selfheal.timer
+              enabled: true
+              state: started
+              daemon_reload: true
+
+          - name: Connect the doorbell
+            ansible.builtin.systemd_service:
+              name: nimbus-trigger.socket
+              enabled: true
+              state: started
+
+        handlers:
+          - name: Reload systemd
+            ansible.builtin.systemd_service:
+              daemon_reload: true
+  commands:
+    - "ansible-playbook act8/publish.yml"

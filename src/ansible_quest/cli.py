@@ -35,9 +35,14 @@ thermos of coffee and a prayer? Yeah. Me neither.
 
 Inventory as data. Playbooks in git. Secrets in vault. Rolling updates that
 don't page anyone. A fleet that hardens, patches and audits itself at night,
-and a handover that fit in one command. You didn't just put out the fires —
-you built a company where the fires don't start, then taught it to hold the
-extinguisher. Sam hasn't SSH'd into anything. Sam never will.
+and a handover that fit in one command. Then you went further and made the
+thing that fixes it at 3am not be a person: the boxes fetch their own policy,
+repair what they're allowed to repair, escalate what they can't, and leave
+alone whoever has their hands inside a machine.
+
+You didn't just put out the fires — you built a company where the fires don't
+start, then taught it to hold the extinguisher. Sam hasn't SSH'd into
+anything. Sam never will. Sam slept through the whole weekend.
 
 Gerald sent a postcard from a beach somewhere. It just says *"finally"*.
 

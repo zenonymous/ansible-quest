@@ -10,12 +10,17 @@ ENV DEBIAN_FRONTEND=noninteractive
 # it also covers nginx installed later by a learner's playbook.
 COPY apt-99-nimbus-nginx /etc/apt/apt.conf.d/99-nimbus-nginx
 
+# ansible-core and git are on every node on purpose: Act 8 runs Ansible *on*
+# the fleet (ansible-pull from a repo the fleet itself serves), so a node has
+# to be able to configure itself with no control node in the loop. Installing
+# them per-mission would add minutes to every `quest reset` in that act.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus \
         openssh-server sudo \
         python3 python3-apt \
         curl ca-certificates \
         iproute2 less vim-tiny cron \
+        ansible-core git \
     && rm -rf /var/lib/apt/lists/*
 
 # The managed user every mission connects as.

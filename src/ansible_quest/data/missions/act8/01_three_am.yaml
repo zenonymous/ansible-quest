@@ -1,0 +1,372 @@
+id: act8-01
+act: 8
+n: 1
+title: "Three in the Morning"
+concept: "Health as data: probing state, assert/fail_msg, and a machine-readable fleet verdict written before the failure"
+hosts: [web01, web02, db01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+  - host: web02
+    cmd: |
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+
+briefing: |
+  > **#ops-fires** — 03:47
+  >
+  > **sam:** awake. I'm awake. what is happening.
+  >
+  > **sam:** ok. web02's agent is dead. restarted it. going back to bed.
+  >
+  > — 09:15 —
+  >
+  > **priya:** I read the on-call log this morning. Sam, I'm sorry.
+  >
+  > **sam:** it's fine! it's the job!
+  >
+  > **priya:** it is *not* the job. we signed an SLA with Meridian, which
+  > means we now have an on-call rotation, which means for the first time
+  > this company's uptime costs somebody their sleep. and last night it
+  > cost it for something that takes eleven seconds to fix and that a
+  > machine could have noticed, diagnosed and repaired before the pager
+  > even warmed up.
+  >
+  > **priya:** we do not hire humans to restart daemons. new hire — you
+  > have five missions and my full attention. I want a fleet that fixes
+  > itself, and I want to be able to prove it did.
+  >
+  > **dana:** and you start where every automation starts. not with the
+  > fixing. with the *knowing*. right now "is the fleet healthy?" is a
+  > question we answer by SSH-ing into four boxes and squinting. make it
+  > a file. make it a file a program can read.
+
+  Before anything can heal the fleet, something has to *know* the fleet is
+  sick — precisely, in a format that isn't a human squinting at terminals.
+
+explainer: |
+  **Automation cannot act on a vibe.** Every self-healing system is two
+  halves: a detector that turns the world into data, and a remediator that
+  turns data into action. Build them in that order, because a remediator
+  driven by a bad detector is just a robot breaking things faster.
+
+  You already know how to probe state safely — you did it to Gerald's
+  crontabs in act 7: **run a read-only command, register it, and swear it
+  changed nothing**:
+
+  ```yaml
+  - name: Is the agent running?  # noqa: command-instead-of-module
+    ansible.builtin.command: systemctl is-active nimbus-agent
+    register: agent_state
+    changed_when: false      # asking is not changing
+    failed_when: false       # "inactive" is an ANSWER, not an error
+  ```
+
+  That `failed_when: false` is the whole trick of a health probe. A dead
+  service makes `systemctl is-active` exit non-zero, and a probe that dies
+  when it finds a problem is a smoke detector that catches fire.
+
+  And yes — that's a `# noqa` on the first line. `ansible-lint` sees
+  `systemctl` and says "use the systemd module", which is right for
+  *changing* a service and wrong here: the module's job is to make a service
+  match a desired state, and we are deliberately not stating a desire yet,
+  only asking. This is the disciplined exception act 6 taught you: a `noqa`
+  with a reason a reviewer would accept. (`service_facts` is the module-shaped
+  way to read service state, and it's the right tool when you want *all* of
+  them; for one named unit it's a lot of machinery to avoid one command.)
+
+  **`set_fact` turns findings into a verdict** that later plays can read:
+
+  ```yaml
+  - name: Record this box's verdict
+    ansible.builtin.set_fact:
+      nimbus_health:
+        agent: "{{ agent_state.stdout }}"
+        healthy: "{{ agent_state.stdout == 'active' }}"
+  ```
+
+  **Then collect the fleet from `hostvars`.** You met this in the act 7
+  capstone: a play running on *one* host can see facts every other host
+  gathered earlier in the same run. The idiom that turns that into a
+  report is `map('extract', hostvars, 'key')`:
+
+  ```yaml
+  vars:
+    fleet: "{{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, 'nimbus_health'))) }}"
+  ```
+
+  Read it inside out: take every hostname, pull each one's `nimbus_health`
+  out of `hostvars`, zip the names back onto the values, make a dict.
+  Pipe it through `to_nice_json` and the fleet's health is now a *file a
+  program can read* — which is exactly what mission 2 is going to read.
+
+  **`assert` is how a playbook files a complaint.** It fails the host, with
+  a message you wrote, in the recap where humans and CI both look:
+
+  ```yaml
+  - name: Every box must be healthy
+    ansible.builtin.assert:
+      that: nimbus_health.healthy
+      fail_msg: "{{ inventory_hostname }} is UNHEALTHY (agent={{ nimbus_health.agent }})"
+  ```
+
+  **Order matters more than it looks.** Write the report *before* you
+  assert. A failing assertion stops that host, and if the report play came
+  after, the one run where the fleet was actually broken would be the one
+  run that produced no evidence. Detectors must be at their most honest on
+  their worst day.
+
+objectives:
+  - "`~/nimbus/act8/health.yml`, three plays: probe every box, write the report on monitor01, then assert"
+  - "Probe each box for two signals: is `nimbus-agent` active, and does `/var/lib/nimbus/heartbeat` exist — neither probe may report `changed`, and neither may fail on a bad answer"
+  - "Record a per-host `nimbus_health` fact with keys `agent`, `heartbeat` and `healthy` (healthy = agent active AND heartbeat present)"
+  - "monitor01 gets `/var/log/nimbus/health.json`: valid JSON, one entry per host in the fleet, built from `hostvars` — and it must be written even when the fleet is sick"
+  - "A final play asserts every box is healthy, so the run exits non-zero and the recap names the sick box"
+
+hints:
+  - "Three plays in one file, in this order: `hosts: all` (probe + set_fact), `hosts: monitor01` (write the report), `hosts: all` (assert). Facts set in play one are still there in play three — that's why this works. Look at the fleet first: `ansible all -m command -a 'systemctl is-active nimbus-agent'` (and note how ansible reports the dead one)."
+  - "If the whole run dies at the probe instead of reporting, you're missing `failed_when: false` — `systemctl is-active` exits 3 for a dead unit. If the report is missing when the fleet is broken, your report play is after the assert play. If `heartbeat` reads as a string like 'False', you compared `stat` output instead of using `heartbeat.stat.exists` (a real boolean)."
+  - |
+    The report task, exactly:
+    ```yaml
+    - name: The fleet's health, as data
+      ansible.builtin.copy:
+        content: "{{ fleet | to_nice_json }}\n"
+        dest: /var/log/nimbus/health.json
+        mode: "0644"
+      vars:
+        fleet: "{{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, 'nimbus_health'))) }}"
+    ```
+    and the heartbeat probe is `ansible.builtin.stat: path=/var/lib/nimbus/heartbeat` registered as `heartbeat`, used as `heartbeat.stat.exists`.
+
+checks:
+  - id: report-is-valid-data
+    desc: "monitor01 holds health.json: valid JSON, one entry per box, right verdicts"
+    type: command
+    host: monitor01
+    cmd: |
+      python3 - <<'EOF'
+      import json
+      d = json.load(open('/var/log/nimbus/health.json'))
+      assert sorted(d) == ['db01', 'monitor01', 'web01', 'web02'], sorted(d)
+      assert d['web02']['healthy'] in (False, 'False'), 'web02 must read UNhealthy'
+      for h in ('web01', 'db01', 'monitor01'):
+          assert d[h]['healthy'] in (True, 'True'), h + ' must read healthy'
+      print('report ok')
+      EOF
+    expect: {rc: 0, stdout_contains: "report ok"}
+    fail: "dana: /var/log/nimbus/health.json on monitor01 isn't a readable verdict on all four boxes — it must parse as JSON, have one key per host, and mark web02 unhealthy and the rest healthy. If it's missing entirely, remember the report play has to run BEFORE the assert play."
+  - id: probe-reads-both-signals
+    desc: "each host's entry carries the agent state and the heartbeat signal"
+    type: command
+    host: monitor01
+    cmd: |
+      python3 - <<'EOF'
+      import json
+      d = json.load(open('/var/log/nimbus/health.json'))
+      assert str(d['web01']['agent']).strip() == 'active', d['web01']
+      assert str(d['web02']['agent']).strip() != 'active', d['web02']
+      assert str(d['web02']['heartbeat']) in ('False', 'false'), d['web02']
+      print('signals ok')
+      EOF
+    expect: {rc: 0, stdout_contains: "signals ok"}
+    fail: "dana: the per-host entries don't carry both signals honestly — web01's agent should read 'active', web02's should not, and web02's heartbeat should be false. Two probes, recorded verbatim into the fact, no guessing."
+  - id: run-pages-on-the-sick-box
+    desc: "the run fails, and the recap blames web02 and nobody else"
+    type: local_command
+    cmd: "ansible-playbook act8/health.yml"
+    timeout: 300
+    expect:
+      rc: 2
+      stdout_regex: "web02\\s+:\\s+ok=\\d+.*failed=1"
+    fail: "dana: running act8/health.yml should exit non-zero with web02 (and only web02) failed in the recap. rc 0 means your assert isn't asserting; a fleet-wide failure means it's asserting the wrong thing."
+  - id: probes-are-honest
+    desc: "the probes report no changes — looking at a box doesn't modify it"
+    type: local_command
+    cmd: "ansible-playbook act8/health.yml 2>&1 | grep -E '^(web01|db01)\\s+:'"
+    timeout: 300
+    expect:
+      rc: 0
+      stdout_not_regex: "changed=[1-9]"
+    fail: "dana: a healthy box is reporting changed on a health check. Reading state is not changing state — `changed_when: false` on every probe command. (The report file on monitor01 is allowed to change; the boxes being probed are not.)"
+
+solution: |
+  `~/nimbus/act8/health.yml`:
+  ```yaml
+  ---
+  - name: Take the fleet's pulse
+    hosts: all
+    become: true
+    tasks:
+      - name: Is the nimbus agent running?  # noqa: command-instead-of-module
+        ansible.builtin.command: systemctl is-active nimbus-agent
+        register: agent_state
+        changed_when: false
+        failed_when: false
+
+      - name: Is there a heartbeat?
+        ansible.builtin.stat:
+          path: /var/lib/nimbus/heartbeat
+        register: heartbeat
+
+      - name: Record this box's verdict
+        ansible.builtin.set_fact:
+          nimbus_health:
+            agent: "{{ agent_state.stdout }}"
+            heartbeat: "{{ heartbeat.stat.exists }}"
+            healthy: "{{ agent_state.stdout == 'active' and heartbeat.stat.exists }}"
+
+  - name: File the report on the monitor
+    hosts: monitor01
+    become: true
+    tasks:
+      - name: Report home
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: The fleet's health, as data
+        ansible.builtin.copy:
+          content: "{{ fleet | to_nice_json }}\n"
+          dest: /var/log/nimbus/health.json
+          mode: "0644"
+        vars:
+          fleet: "{{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, 'nimbus_health'))) }}"
+
+  - name: Page if anything is sick
+    hosts: all
+    gather_facts: false
+    tasks:
+      - name: Every box must be healthy
+        ansible.builtin.assert:
+          that:
+            - nimbus_health.healthy
+          fail_msg: "{{ inventory_hostname }} is UNHEALTHY (agent={{ nimbus_health.agent }}, heartbeat={{ nimbus_health.heartbeat }})"
+          success_msg: "{{ inventory_hostname }} is healthy"
+  ```
+
+  ```bash
+  ansible-playbook act8/health.yml            # exits 2; web02 named in the recap
+  ansible monitor01 -m command -a 'cat /var/log/nimbus/health.json' --become
+  ```
+
+  **Commentary.** Notice what you did *not* write: any code that fixes
+  anything. A detector that also repairs is a detector you can never trust,
+  because you can't tell whether it reported the truth or created it. Keep
+  them separate and the report becomes evidence — which matters at 3am, and
+  matters more in the post-mortem, and matters most to Meridian's auditor,
+  who does not accept "we looked and it seemed fine."
+
+  The `failed_when: false` on the probe deserves a second look too. Ansible's
+  default instinct — non-zero exit means stop — is exactly right for tasks
+  that *do* things and exactly wrong for tasks that *ask* things. Health
+  checks live in a world where "the answer is bad news" is a successful
+  question.
+
+debrief: |
+  > **sam:** oh that's — I can just `cat` it? that's the whole fleet?
+  >
+  > **dana:** that's the whole fleet. and tomorrow it's the whole fleet
+  > plus whatever else you teach it to notice.
+  >
+  > **priya:** it exits non-zero when we're sick. that's a build gate, an
+  > alert, and an SLA receipt in one file. good. now make it *do*
+  > something about it.
+  >
+  > **marcus:** wait, so the pager will still go off, we'll just have
+  > better paperwork about why?
+  >
+  > **dana:** for exactly one more mission, yes.
+
+  What you learned: probes that can't lie (`changed_when: false`,
+  `failed_when: false`), verdicts as facts, `hostvars` +
+  `map('extract', ...)` to assemble a fleet-wide report, `assert` as a
+  first-class outcome, and why the report is written before the complaint.
+
+autoplay:
+  files:
+    act8/health.yml: |
+      ---
+      - name: Take the fleet's pulse
+        hosts: all
+        become: true
+        tasks:
+          - name: Is the nimbus agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: Is there a heartbeat?
+            ansible.builtin.stat:
+              path: /var/lib/nimbus/heartbeat
+            register: heartbeat
+
+          - name: Record this box's verdict
+            ansible.builtin.set_fact:
+              nimbus_health:
+                agent: "{{ agent_state.stdout }}"
+                heartbeat: "{{ heartbeat.stat.exists }}"
+                healthy: "{{ agent_state.stdout == 'active' and heartbeat.stat.exists }}"
+
+      - name: File the report on the monitor
+        hosts: monitor01
+        become: true
+        tasks:
+          - name: Report home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: The fleet's health, as data
+            ansible.builtin.copy:
+              content: "{{ fleet | to_nice_json }}\n"
+              dest: /var/log/nimbus/health.json
+              mode: "0644"
+            vars:
+              fleet: "{{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, 'nimbus_health'))) }}"
+
+      - name: Page if anything is sick
+        hosts: all
+        gather_facts: false
+        tasks:
+          - name: Every box must be healthy
+            ansible.builtin.assert:
+              that:
+                - nimbus_health.healthy
+              fail_msg: "{{ inventory_hostname }} is UNHEALTHY (agent={{ nimbus_health.agent }}, heartbeat={{ nimbus_health.heartbeat }})"
+              success_msg: "{{ inventory_hostname }} is healthy"
+  commands:
+    - "ansible-playbook act8/health.yml || true"

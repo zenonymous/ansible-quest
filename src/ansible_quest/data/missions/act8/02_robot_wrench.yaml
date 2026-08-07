@@ -1,0 +1,313 @@
+id: act8-02
+act: 8
+n: 2
+title: "The Robot Gets a Wrench"
+concept: "Conditional remediation: acting only where the probe says to, a centralised audit trail, and why a healing loop must be idempotent"
+hosts: [web01, web02, db01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+  - host: web02
+    cmd: |
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+
+briefing: |
+  > **#ops-fires** — 09:40
+  >
+  > **priya:** the report is beautiful. it told us, in machine-readable
+  > JSON, at 3:47 in the morning, that web02 was down. and then it sat
+  > there. being correct. while a human drove the eleven-second fix.
+  >
+  > **dana:** so today it grows hands. same probe, one more step: where
+  > the answer is "sick", fix it. where the answer is "fine", **do
+  > nothing at all** — and I want to be able to prove the nothing.
+  >
+  > **carol:** stop. before anyone writes `state: started` on a loop
+  > across the fleet — I need the audit trail. Meridian's control is not
+  > "you fixed it", it's "you can say what was changed, on which box, by
+  > what, and why." if a robot touches production at 4am and there's no
+  > record, that's not automation, that's an *incident*.
+  >
+  > **dana:** agreed. every intervention writes a line on monitor01.
+  > every non-intervention writes nothing. and new hire — run it twice.
+  > if the second run reports changes on a fleet that's already fine,
+  > you haven't built a healer, you've built a machine that fights the
+  > servers forever.
+
+  The detector grows hands: fix what's broken, touch nothing that isn't,
+  and leave a receipt either way.
+
+explainer: |
+  **The shape of every remediation is three tasks.** Probe, act *if*, record
+  *if*. You have all three pieces already; the discipline is in the `when:`.
+
+  ```yaml
+  - name: Is the agent running?  # noqa: command-instead-of-module              # 1. PROBE (never changes)
+    ansible.builtin.command: systemctl is-active nimbus-agent
+    register: agent_state
+    changed_when: false
+    failed_when: false
+
+  - name: Start it if it isn't                # 2. ACT (only where needed)
+    ansible.builtin.systemd_service:
+      name: nimbus-agent
+      state: started
+    when: agent_state.stdout != 'active'
+    register: healed
+  ```
+
+  Two things make that second task safe. The `when:` means healthy boxes
+  skip it entirely — Ansible reports `skipping`, not `ok`, and certainly not
+  `changed`. And `systemd_service` is *declarative*: it reports `changed`
+  only when it genuinely moved the service, so `healed is changed` is a
+  truthful answer to "did we intervene here?"
+
+  **Record only the interventions.** That same `healed is changed` gates the
+  audit line — and `delegate_to` (act 5's long arm) puts every box's line in
+  one file on the monitor:
+
+  ```yaml
+  - name: Record the intervention  # noqa: no-handler               # 3. RECORD (only if we acted)
+    ansible.builtin.lineinfile:
+      path: /var/log/nimbus/heal-audit.log
+      line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+      create: true
+      mode: "0644"
+    delegate_to: monitor01
+    when: healed is changed
+  ```
+
+  Why `lineinfile` and not an `echo >>`? Because an audit log that grows a
+  duplicate line every time you look at it is not evidence, it's noise.
+  `lineinfile` records *"this happened"* once. (A production audit trail
+  usually wants timestamped append-only entries shipped off-box — but then
+  the append has to be gated by a real state change, which is exactly the
+  `when:` you just wrote. Same lesson, bigger plumbing.)
+
+  **Idempotence stops being a virtue and becomes a safety property.** Up to
+  now, `changed=0` on a second run meant your playbook was well written. Now
+  it means your healer will not thrash. This thing is going to run
+  unattended, on a timer, forever. A remediation that reports `changed`
+  every single time is a service that gets restarted every single time — at
+  which point you have built an outage generator with excellent uptime
+  monitoring.
+
+  So the test is unchanged and the stakes are new: run it twice, and the
+  second run must be silent.
+
+objectives:
+  - "`~/nimbus/act8/heal.yml`: probe every box for `nimbus-agent`, and start it only where it isn't running"
+  - "Every intervention appends a line to `/var/log/nimbus/heal-audit.log` **on monitor01** (delegated), naming the host and what was wrong"
+  - "Boxes that were already healthy must appear NOWHERE in the audit log — no line, no empty entry, nothing"
+  - "web02's agent ends up running again, and its heartbeat file comes back (proof the process really runs, not just that systemd was told to start it)"
+  - "Run it twice: the second run reports `changed=0` on every host"
+
+hints:
+  - "Same probe as yesterday, one more task after it: `ansible.builtin.systemd_service` with `state: started` and a `when:` keyed off the probe's stdout. Then the audit line, with `delegate_to: monitor01`, gated on `healed is changed`. Create `/var/log/nimbus` on monitor01 in a first play so the delegated write has somewhere to land."
+  - "If healthy boxes show up in the audit, your audit task's `when:` is missing or is testing the wrong thing — `when: healed is changed` (did we act?), not `when: healed is defined` (a registered variable exists even for skipped tasks, it just says `skipped: true`). If the second run reports changed, look at which task: a `command: systemctl start` fires every time, while `systemd_service: state: started` only fires when the service was actually down."
+  - |
+    The intervention and its receipt, exactly:
+    ```yaml
+    - name: Start it if it isn't
+      ansible.builtin.systemd_service:
+        name: nimbus-agent
+        state: started
+      when: agent_state.stdout != 'active'
+      register: healed
+
+    - name: Record the intervention  # noqa: no-handler
+      ansible.builtin.lineinfile:
+        path: /var/log/nimbus/heal-audit.log
+        line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+        create: true
+        mode: "0644"
+      delegate_to: monitor01
+      when: healed is changed
+    ```
+
+checks:
+  - id: sick-box-healed
+    desc: "web02's agent is running again"
+    type: service_active
+    host: web02
+    service: nimbus-agent
+    fail: "sam: web02's nimbus-agent is still dead — that's the box the probe flagged. The heal task's `when:` should fire exactly there."
+  - id: heartbeat-really-back
+    desc: "web02's heartbeat file is being written again"
+    type: file_exists
+    host: web02
+    path: /var/lib/nimbus/heartbeat
+    fail: "dana: no heartbeat on web02. systemd says the unit started but nothing is writing — 'the service is up' and 'the service works' are different claims, and only one of them is on the SLA."
+  - id: intervention-recorded
+    desc: "monitor01's audit log names web02 and what was wrong"
+    type: file_contains
+    host: monitor01
+    path: /var/log/nimbus/heal-audit.log
+    patterns: ["web02.*nimbus-agent"]
+    fail: "carol: /var/log/nimbus/heal-audit.log on monitor01 doesn't record the web02 intervention. Delegated write, gated on the heal actually having happened. No receipt, no control."
+  - id: healthy-boxes-untouched
+    desc: "the audit log mentions no box that was already fine"
+    type: file_not_contains
+    host: monitor01
+    path: /var/log/nimbus/heal-audit.log
+    patterns: ["web01", "db01", "monitor01"]
+    fail: "carol: the audit log names a box that was healthy the whole time. Either you restarted a working service (that's an outage you caused) or you logged a non-event (that's evidence pollution). Both come from a missing `when:`."
+  - id: healer-does-not-thrash
+    desc: "a second run of the healer changes nothing"
+    type: playbook_idempotent
+    playbook: "act8/heal.yml"
+    timeout: 600
+    fail: "dana: the healer isn't idempotent, and this one runs unattended forever. A `command: systemctl start` always reports changed; `systemd_service: state: started` reports changed only when it moved something. Find the task that fidgets."
+
+solution: |
+  `~/nimbus/act8/heal.yml`:
+  ```yaml
+  ---
+  - name: Somewhere to keep the receipts
+    hosts: monitor01
+    become: true
+    gather_facts: false
+    tasks:
+      - name: Audit home
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+
+  - name: Heal what's broken, touch nothing else
+    hosts: all
+    become: true
+    tasks:
+      - name: Is the agent running?  # noqa: command-instead-of-module
+        ansible.builtin.command: systemctl is-active nimbus-agent
+        register: agent_state
+        changed_when: false
+        failed_when: false
+
+      - name: Start it if it isn't
+        ansible.builtin.systemd_service:
+          name: nimbus-agent
+          state: started
+        when: agent_state.stdout != 'active'
+        register: healed
+
+      - name: Record the intervention  # noqa: no-handler
+        ansible.builtin.lineinfile:
+          path: /var/log/nimbus/heal-audit.log
+          line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+          create: true
+          mode: "0644"
+        delegate_to: monitor01
+        when: healed is changed
+  ```
+
+  ```bash
+  ansible-playbook act8/heal.yml     # web02 healed, one audit line
+  ansible-playbook act8/heal.yml     # changed=0, no new lines
+  ansible monitor01 -m command -a 'cat /var/log/nimbus/heal-audit.log' --become
+  ```
+
+  **Commentary.** The interesting task in that file is the one that does
+  nothing. `when: agent_state.stdout != 'active'` is what separates a healer
+  from a wrecking ball: it means the blast radius of this playbook on a
+  healthy fleet is exactly zero, which is the only reason anyone will ever
+  let you run it unattended at 4am.
+
+  And note that the audit log is a *derived* artifact — you never write "I
+  am about to fix this", you write what the system observed and what it then
+  did. If the heal task silently no-ops, no line appears, and the absence is
+  itself accurate. Logs that describe intentions drift from reality; logs
+  gated on `is changed` cannot.
+
+debrief: |
+  > **sam:** I stopped the agent on web02 by hand, ran it, and it just…
+  > came back. and the log says why. I don't have to be awake for this.
+  >
+  > **carol:** four hosts, one intervention, one line. that's a control I
+  > can actually put in front of an auditor.
+  >
+  > **priya:** so who runs it?
+  >
+  > **dana:** …a human. at the moment. from a laptop. which has to be
+  > open, on the VPN, and belong to someone who is awake.
+  >
+  > **priya:** so we've automated the fix and left the human in the
+  > trigger. take the laptop out of the loop.
+
+  What you learned: the probe → guarded act → guarded record shape,
+  `is changed` as the honest test for "did we intervene", delegated audit
+  trails, and idempotence as a *safety* property once nobody is watching.
+
+autoplay:
+  files:
+    act8/heal.yml: |
+      ---
+      - name: Somewhere to keep the receipts
+        hosts: monitor01
+        become: true
+        gather_facts: false
+        tasks:
+          - name: Audit home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+      - name: Heal what's broken, touch nothing else
+        hosts: all
+        become: true
+        tasks:
+          - name: Is the agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: Start it if it isn't
+            ansible.builtin.systemd_service:
+              name: nimbus-agent
+              state: started
+            when: agent_state.stdout != 'active'
+            register: healed
+
+          - name: Record the intervention  # noqa: no-handler
+            ansible.builtin.lineinfile:
+              path: /var/log/nimbus/heal-audit.log
+              line: "{{ inventory_hostname }}: nimbus-agent restarted (was {{ agent_state.stdout }})"
+              create: true
+              mode: "0644"
+            delegate_to: monitor01
+            when: healed is changed
+  commands:
+    - "ansible-playbook act8/heal.yml"

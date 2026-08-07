@@ -3,7 +3,7 @@
 A terminal-native, story-driven game that teaches Ansible from zero to
 production-grade. You play the new ops hire at **Nimbus Labs**, a startup
 whose infrastructure is held together with duct tape and the undocumented
-cron jobs of a departed sysadmin. Seven acts, 38 missions, every one validated
+cron jobs of a departed sysadmin. Eight acts, 44 missions, every one validated
 against **real state on real (containerized) servers** — never by grading
 your playbook text.
 
@@ -15,6 +15,7 @@ Act 4  Getting Professional      roles, defaults vs vars, collections, ansible.c
 Act 5  Secrets and Scale         vault, dynamic inventory, plugins, delegation, serial
 Act 6  Production Hardening      block/rescue, async, lint, molecule, capstone
 Act 7  Keeping the Lights On     hardening, day-2 ops, custom facts/modules, performance
+Act 8  Nobody Gets Paged         health as data, remediation, ansible-pull, timers/socket triggers
 ```
 
 ## Requirements
@@ -114,7 +115,10 @@ The "servers" (`web01`, `db01`, `legacy-mail`, …) are Docker containers
 running Debian 13 with systemd + sshd, published on stable localhost
 ports (web01 → 2201, db01 → 2211, …) — Ansible treats them exactly like
 real machines. They also serve as the *live data source* for Act 5's
-dynamic-inventory missions (labels `quest.host` / `quest.groups`).
+dynamic-inventory missions (labels `quest.host` / `quest.groups`). They ship
+with `ansible-core` and `git` installed, because Act 8 runs Ansible *on* the
+fleet: the boxes pull their healing policy from a git repo the fleet itself
+serves, with no control node in the loop.
 
 ### How validation works
 
@@ -138,7 +142,7 @@ The story only advances on a passing check.
 
 ```bash
 tests/e2e.sh            # fresh setup + unit tests + auto-play Acts 1-2
-tests/e2e.sh all        # auto-play all missions (~10 min)
+tests/e2e.sh all        # auto-play all missions (~20 min)
 ```
 
 The autoplayer provisions each mission's fleet, first asserts the checks
@@ -186,7 +190,7 @@ Run `pytest tests/` after editing — it schema-checks every mission and
 cross-checks that process-check paths match what the reference solution
 creates. Then `tests/autoplay.py --mission act2-06` plays just your mission.
 
-Four traps the autoplayer exists to catch — none of them visible by reading
+Six traps the autoplayer exists to catch — none of them visible by reading
 the mission YAML:
 
 - **A check that Debian already satisfies proves nothing.** The autoplayer
@@ -209,6 +213,18 @@ the mission YAML:
   of act4's role, which is expected, not a bug. It also means an earlier
   mission can break a later one from a distance (act5-03 makes `inventory` a
   directory, which moves where `group_vars` must live for act5-05).
+- **A second code path silently undoes the first.** Act 8 ships the healing
+  policy twice: pushed from the control node, and pulled by every box on a
+  30-second timer. A guardrail added to one and forgotten in the other passes
+  every check that just runs a playbook — and then the timer reverts it
+  seconds later. Any mission with an unattended loop needs at least one check
+  that *waits* instead of running something.
+- **Staged breakage that isn't broken.** systemd calls a `Type=simple` unit
+  "started" the instant it forks, so a service whose binary you deleted still
+  reports a successful start (and only fails a moment later) — staging an
+  unfixable service needs `Type=exec`. Similarly `systemctl mask` does nothing
+  at all when the unit file physically lives in `/etc/systemd/system`, which
+  is where the mask symlink itself would go.
 - **Tooling drifts out from under the missions.** Pinned nothing, so
   `ansible-lint` and `molecule` arrive at whatever version pip resolves.
   Molecule ≥ 6 stopped injecting `ANSIBLE_ROLES_PATH`, so act6-04's scenario
@@ -231,7 +247,7 @@ rm -rf ~/.ansible-quest ~/.local/bin/quest   # scorched earth, if you must
 
 ```
 setup.sh                     one-command installer + smoke test
-docker/Dockerfile.base       Debian 13 + systemd + sshd + deploy user
+docker/Dockerfile.base       Debian 13 + systemd + sshd + deploy user + ansible-core/git
 docker/apt-99-nimbus-nginx   apt hook: drop nginx.conf's stock server_tokens
 src/ansible_quest/
   cli.py                     the `quest` command
@@ -240,6 +256,6 @@ src/ansible_quest/
   checks.py                  the validators (docker exec + local process checks)
   state.py, ui.py, config.py
   data/hosts.yaml            the host registry (stable ports, groups)
-  data/missions/act*/        38 missions, pure YAML
+  data/missions/act*/        44 missions, pure YAML
 tests/                       unit tests + autoplay E2E harness
 ```

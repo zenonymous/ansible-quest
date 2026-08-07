@@ -1,0 +1,479 @@
+id: act8-06
+act: 8
+n: 6
+title: "The Quiet Night"
+concept: "Capstone: one entry point deploys the loop, heals what's broken, and files the night report — then the fleet keeps itself correct with nobody watching"
+hosts: [web01, web02, web03, db01, lb01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: web03
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: lb01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+  # the night's casualties: two ordinary ones…
+  - host: web02
+    cmd: |
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+  - host: lb01
+    cmd: |
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+  # …one box a human has claimed (flag only — the clock must respect it too)…
+  - host: web03
+    cmd: |
+      mkdir -p /etc/nimbus
+      printf 'bob, memory replacement, back monday\n' > /etc/nimbus/maintenance
+      systemctl stop nimbus-agent
+      rm -f /var/lib/nimbus/heartbeat
+  # …and one that no restart can save.
+  - host: db01
+    cmd: |
+      mkdir -p /etc/systemd/system/nimbus-agent.service.d
+      printf '[Service]\nRestart=no\n' > /etc/systemd/system/nimbus-agent.service.d/override.conf
+      systemctl daemon-reload
+      systemctl stop nimbus-agent
+      rm -f /opt/nimbus/bin/nimbus-agent /var/lib/nimbus/heartbeat
+
+briefing: |
+  > **#ops-fires** — friday, 17:30
+  >
+  > **priya:** Meridian go-live is Monday. Sam has the pager this
+  > weekend, which means Sam is the person our SLA rests on, which means
+  > I want to know exactly what happens at 3am when something breaks and
+  > Sam is asleep. Not what we hope. What *happens*.
+  >
+  > **dana:** then let's find out on purpose. new hire — one entry point.
+  > **`nightwatch.yml`**. It deploys the whole loop (repo, policy, clock,
+  > doorbell) and heals whatever is broken right now, then writes the
+  > night report on monitor01: who was healed, who needs a human, who
+  > we're deliberately not touching.
+  >
+  > **dana:** and one thing you haven't done yet. your *push* healer has
+  > brakes. the policy the boxes pull does not. right now the clock would
+  > cheerfully restart bob's box at 3am while his hands are inside it.
+  > two code paths, one policy — go fix the one you forgot.
+  >
+  > **bob:** (from under a desk) I would consider that a personal attack.
+  >
+  > **priya:** then we break four things at once, run one command, and
+  > walk away. if the fleet is still correct on Monday and nobody's phone
+  > went off, we ship.
+
+  Four casualties, one command, and then the part that matters: nobody
+  does anything, and the fleet stays right anyway.
+
+explainer: |
+  **Composition, one last time.** You know this shape from the act 7
+  capstone — `import_playbook` stitches finished playbooks into an
+  operation:
+
+  ```yaml
+  ---
+  - name: Deploy the self-healing loop
+    ansible.builtin.import_playbook: act8/publish.yml
+
+  - name: Heal what's broken right now
+    ansible.builtin.import_playbook: act8/heal.yml
+  # …then the report play, right here in the same file
+  ```
+
+  Order is the argument: publish first (so every box has the clock, the
+  doorbell and the current policy), heal second (so tonight's casualties
+  don't wait for the next tick), report last (so it describes the fleet
+  *after* the work, which is the only state anyone cares about).
+
+  **The bug you're shipping if you skip this mission's real lesson.** You
+  now have the same policy written twice: `act8/heal.yml` runs from the
+  control node and has brakes; `act8/selfheal/local.yml` runs on the box,
+  from the repo, on a 30-second clock — and has none. Which means the
+  careful thing you built in mission 5 is enforced by the code path that
+  runs *once when you're watching*, and ignored by the code path that runs
+  *2,880 times a day when you're not*.
+
+  So the pulled policy needs the same two brakes: the maintenance check with
+  `meta: end_host`, and `block`/`rescue` so a hopeless box escalates locally
+  instead of retrying every 30 seconds forever. The duplication is a genuine
+  smell — the industrial fix is to ship the logic once, as a role, and have
+  both entry points call it. Worth knowing that's where this goes; worth
+  more, today, knowing that **every path that can act on production needs
+  every guardrail**, and finding the one you forgot is a normal part of the
+  job.
+
+  **The report is the fleet describing itself.** Same technique as mission 1
+  and the act 7 capstone: probe locally, `set_fact` a verdict, then let one
+  play on monitor01 read everyone's facts out of `hostvars`:
+
+  ```jinja
+  {% for h in groups['all'] | sort %}
+  {{ h }}: {{ hostvars[h].nimbus_disposition }}
+  {% endfor %}
+  ```
+
+  Three dispositions, and the vocabulary is the whole point: **ok** (running,
+  nothing to do), **maintenance** (a human owns this box; we are deliberately
+  blind to it), **needs-human** (we tried, we failed, we stopped). A night
+  report that can only say "up" or "down" would file bob's box and db01
+  under the same word, and one of them is fine.
+
+  **What "done" means here.** Not that the run passes — that the fleet stays
+  correct after the run *ends*. The last check of this act kills a service
+  and then does nothing at all, and the fleet is expected to notice and
+  repair itself with no playbook, no laptop, and no human in the loop.
+  That's the deliverable. Everything else was scaffolding.
+
+objectives:
+  - "Give the pulled policy the same brakes as the pushed one: `~/nimbus/act8/selfheal/local.yml` gains the `/etc/nimbus/maintenance` check with `meta: end_host`, and a `block`/`rescue` that logs a local escalation instead of retrying forever"
+  - "`~/nimbus/nightwatch.yml`: imports `act8/publish.yml` then `act8/heal.yml`, then adds a report play"
+  - "The report play probes every box, classifies it `ok` / `maintenance` / `needs-human`, and renders `/var/log/nimbus/nightwatch.txt` on monitor01 from `hostvars` — one line per host, all six"
+  - "One command handles the night: web02 and lb01 healed, web03 untouched and in no log, db01 escalated by name — and the run exits 0"
+  - "`ansible-playbook nightwatch.yml` twice reports `changed=0`, and `ansible-lint nightwatch.yml` is silent (it lints the imports too)"
+  - "The loop outlives the run: kill a healthy box's agent afterwards, do nothing, and it comes back on its own — while the box under maintenance stays untouched through every tick"
+
+hints:
+  - "Do the policy-parity edit first — copy the maintenance stat + `meta: end_host` and the block/rescue straight out of act8/heal.yml into act8/selfheal/local.yml, changing only where the escalation is written (locally, `/var/log/nimbus/escalations.log` on the box, because a pull has no control node to delegate to). Then nightwatch.yml is two imports plus a report play. Watch it happen: `ansible all -m command -a 'systemctl is-active nimbus-agent' --become`"
+  - "If the report says a box is `ok` that isn't, your disposition logic is checking the wrong order — maintenance first, then agent state. If web03 gets healed a minute AFTER a clean run, that's the parity bug: publish.yml pushed the old brake-less policy into the repo and the clock is now running it (fix local.yml, re-run, and `quest reset` if the damage is already done). If lint complains about files you didn't touch, it's linting the imports — that's the point of a capstone gate."
+  - |
+    The disposition fact and the report, exactly:
+    ```yaml
+    - name: What is this box's disposition tonight?
+      ansible.builtin.set_fact:
+        nimbus_disposition: >-
+          {{ 'maintenance' if maint.stat.exists
+             else ('ok' if agent_state.stdout == 'active' else 'needs-human') }}
+    ```
+    ```jinja
+    {# act8/templates/nightwatch.txt.j2 #}
+    # NIMBUS NIGHT REPORT — written by nightwatch.yml, read by whoever wakes up
+    {% for h in groups['all'] | sort %}
+    {{ h }}: {{ hostvars[h].nimbus_disposition }}
+    {% endfor %}
+    ```
+
+checks:
+  - id: casualties-healed
+    desc: "web02 and lb01 — ordinary casualties — are running again"
+    type: service_active
+    hosts: [web02, lb01]
+    service: nimbus-agent
+    fail: "sam: a box that only needed a restart is still down after the night run. That's the easy half — heal.yml is imported second, after publish.yml, and it runs against all."
+  - id: claimed-box-untouched
+    desc: "web03 is claimed by a human and was left alone"
+    type: command
+    host: web03
+    cmd: "test \"$(systemctl is-active nimbus-agent)\" != active"
+    expect: {rc: 0}
+    fail: "bob: MY HANDS ARE INSIDE THIS MACHINE. /etc/nimbus/maintenance is on web03 and something started the agent anyway — either heal.yml's brake or (more likely tonight) the pulled policy, which runs every 30 seconds and doesn't have one yet."
+  - id: claimed-box-silent
+    desc: "the claimed box appears in no log, central or local"
+    type: command
+    host: monitor01
+    cmd: "! grep -q web03 /var/log/nimbus/escalations.log /var/log/nimbus/heal-audit.log 2>/dev/null"
+    expect: {rc: 0}
+    fail: "dana: web03 shows up in a log. A box under maintenance isn't an incident and isn't an escalation — it's a box we're deliberately not managing. Silence is the correct output."
+  - id: hopeless-escalated
+    desc: "db01 can't be saved by a restart, so a human is named instead"
+    type: file_contains
+    host: monitor01
+    path: /var/log/nimbus/escalations.log
+    patterns: ["db01"]
+    fail: "bob: db01's binary is gone and nothing escalated it. That's the rescue half of the block — and it's the difference between a fleet that tells me it needs me and one that quietly loops until Monday."
+  - id: night-report-classifies-everyone
+    desc: "monitor01's night report gives all six boxes the right disposition"
+    type: command
+    host: monitor01
+    cmd: |
+      python3 - <<'EOF'
+      want = {'web01': 'ok', 'web02': 'ok', 'lb01': 'ok', 'monitor01': 'ok',
+              'web03': 'maintenance', 'db01': 'needs-human'}
+      got = {}
+      for line in open('/var/log/nimbus/nightwatch.txt'):
+          if ':' in line and not line.startswith('#'):
+              h, _, d = line.partition(':')
+              got[h.strip()] = d.strip()
+      for h, d in want.items():
+          assert got.get(h) == d, f'{h}: report says {got.get(h)!r}, expected {d!r}'
+      print('report ok')
+      EOF
+    expect: {rc: 0, stdout_contains: "report ok"}
+    fail: "priya: the night report doesn't classify all six boxes correctly (ok / maintenance / needs-human). This is the artifact a sleeping human wakes up to — 'up or down' isn't enough vocabulary to tell bob's box apart from a real failure."
+  - id: one-command-exits-clean
+    desc: "the whole night run exits 0 and re-runs at changed=0"
+    type: playbook_idempotent
+    playbook: "nightwatch.yml"
+    timeout: 900
+    fail: "dana: nightwatch.yml must survive its own success — exit 0 with db01 rescued, and change nothing on a second run. If it exits non-zero, one unfixable box is taking the nightly run down; if it always reports changes, find the task that fidgets (git commit and 'record' tasks are the usual suspects)."
+  - id: lint-silent
+    desc: "ansible-lint has nothing to say about the night's work"
+    type: local_command
+    cmd: "ansible-lint nightwatch.yml"
+    timeout: 600
+    expect: {rc: 0}
+    fail: "carol: lint has findings on the thing that runs unattended against production every night. It lints the imported playbooks too — and a disciplined `# noqa: <rule>` with a reason next to it is an acceptable answer, an undocumented one isn't."
+  - id: fleet-heals-itself-unwatched
+    desc: "after the run ends, a killed service comes back with nobody doing anything"
+    type: command
+    host: web01
+    cmd: "systemctl is-enabled nimbus-selfheal.timer >/dev/null 2>&1 || exit 1; systemctl stop nimbus-agent && timeout 90 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 3; done' && systemctl is-active nimbus-agent"
+    timeout: 150
+    expect: {rc: 0, stdout_regex: "^active$"}
+    fail: "priya: I killed a service after the run finished and waited. Nothing came for it. Everything else can be perfect — if the fleet doesn't stay correct once the human walks away, we don't ship. The clock is deployed by publish.yml, which nightwatch.yml imports first."
+  - id: brakes-survive-the-clock
+    desc: "the claimed box is still untouched after a full tick of the clock"
+    type: command
+    host: web03
+    cmd: "test \"$(systemctl is-active nimbus-agent)\" != active && sleep 40 && test \"$(systemctl is-active nimbus-agent)\" != active && echo still-mine"
+    timeout: 120
+    expect: {rc: 0, stdout_contains: "still-mine"}
+    fail: "bob: web03 survived the playbook and then got restarted by the CLOCK a minute later. That's the two-code-paths bug: act8/selfheal/local.yml is what actually runs on the box every 30 seconds, and it needs the same maintenance brake heal.yml has. (Then `quest reset` — the damage is already done on this fleet.)"
+
+solution: |
+  `~/nimbus/act8/selfheal/local.yml` gains the brakes (full file in the autoplay
+  block): the `stat` + `meta: end_host` pair at the top, and the start wrapped in
+  `block`/`rescue` writing `/var/log/nimbus/escalations.log` **on the box**.
+
+  `~/nimbus/nightwatch.yml`:
+  ```yaml
+  ---
+  - name: Deploy the self-healing loop
+    ansible.builtin.import_playbook: act8/publish.yml
+
+  - name: Heal tonight's casualties
+    ansible.builtin.import_playbook: act8/heal.yml
+
+  - name: Work out where everyone stands
+    hosts: all
+    become: true
+    tasks:
+      - name: Is this box claimed by a human?
+        ansible.builtin.stat:
+          path: /etc/nimbus/maintenance
+        register: maint
+
+      - name: Is the agent running?  # noqa: command-instead-of-module
+        ansible.builtin.command: systemctl is-active nimbus-agent
+        register: agent_state
+        changed_when: false
+        failed_when: false
+
+      - name: What is this box's disposition tonight?
+        ansible.builtin.set_fact:
+          nimbus_disposition: >-
+            {{ 'maintenance' if maint.stat.exists
+               else ('ok' if agent_state.stdout == 'active' else 'needs-human') }}
+
+  - name: File the night report
+    hosts: monitor01
+    become: true
+    tasks:
+      - name: Report home
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: The fleet, as it stands
+        ansible.builtin.template:
+          src: act8/templates/nightwatch.txt.j2
+          dest: /var/log/nimbus/nightwatch.txt
+          mode: "0644"
+  ```
+
+  ```bash
+  ansible-playbook nightwatch.yml                  # the night, handled
+  ansible-lint nightwatch.yml                      # silence
+  ansible monitor01 -m command -a 'cat /var/log/nimbus/nightwatch.txt' --become
+  # then break something and walk away:
+  ansible web01 -m systemd_service -a 'name=nimbus-agent state=stopped' --become
+  ```
+
+  **Commentary — the last speech.** The parity bug is the real graduation
+  exam, and it's the most realistic thing in this campaign. Nothing was
+  broken. Every playbook passed. `heal.yml` had brakes, was reviewed, was
+  correct — and a *second* path to production, written three missions
+  earlier and running 2,880 times a day, quietly didn't. That's how mature
+  systems actually fail: not from the code you're looking at, but from the
+  copy of it you forgot you had.
+
+  Which is why the last check of Act 8 doesn't run a playbook. It kills a
+  service and *waits*, because the only honest test of automation is what
+  the system does when nobody is asking it to do anything. Your fleet
+  notices, fetches its policy from a repo it hosts itself, checks whether a
+  human has claimed the box, fixes what it's allowed to fix, escalates what
+  it can't, and writes down what it did. Thirty seconds later it does it
+  again. Forever.
+
+  Gerald kept the fleet alive by being awake. You made it so nobody has to
+  be.
+
+debrief: |
+  > **#ops-fires** — monday, 09:02
+  >
+  > **sam:** so. the weekend. I have to report that I was not paged.
+  >
+  > **sam:** I *checked* the pager twice, in case it was broken. it
+  > wasn't. web02 died at 02:14 on saturday, came back at 02:14, and the
+  > only reason I know is the night report. db01 was waiting for bob with
+  > one line and my name nowhere near it.
+  >
+  > **bob:** and my box was exactly as I left it. all weekend. the robot
+  > walked past it 5,760 times and didn't touch it once.
+  >
+  > **carol:** Meridian's auditor asked how we detect and remediate
+  > service failures outside business hours. I sent the night report, the
+  > escalation log, and the policy's git history. She replied "this is
+  > the most complete answer we've received." I have printed it out.
+  >
+  > **priya:** eight acts ago the only documentation in this building was
+  > a sticky note about not touching web01 on thursdays. today the
+  > infrastructure documents *itself*, fixes itself, knows when to ask for
+  > help, and knows when to leave people alone.
+  >
+  > **priya:** we ship. and nobody gets paged.
+  >
+  > **dana:** …I'm going to go touch grass. someone tell me if it breaks.
+  >
+  > **marcus:** it won't.
+
+  What you learned: composing an operation from finished playbooks, why
+  every path to production needs every guardrail, dispositions as a
+  vocabulary for automated decisions, and the only test that counts —
+  what your system does when nobody is watching.
+
+  **Act 8 complete. Nobody gets paged.** 🌙
+
+autoplay:
+  files:
+    act8/selfheal/local.yml: |
+      ---
+      - name: Nimbus self-heal (run by the box, on the box)
+        hosts: nimbus
+        become: true
+        tasks:
+          - name: Log home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Is this box claimed by a human?
+            ansible.builtin.stat:
+              path: /etc/nimbus/maintenance
+            register: maint
+
+          - name: Then hands off — the clock respects the flag too
+            ansible.builtin.meta: end_host
+            when: maint.stat.exists
+
+          - name: Is the agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: Try to heal it, escalate here if it won't
+            when: agent_state.stdout != 'active'
+            block:
+              - name: Start it
+                ansible.builtin.systemd_service:
+                  name: nimbus-agent
+                  state: started
+                register: healed
+
+              - name: Record it here — there is no control node to tell  # noqa: no-handler
+                ansible.builtin.lineinfile:
+                  path: /var/log/nimbus/selfheal.log
+                  line: "{{ inventory_hostname }}: nimbus-agent restarted by self-heal (was {{ agent_state.stdout }})"
+                  create: true
+                  mode: "0644"
+                when: healed is changed
+            rescue:
+              - name: This one needs a human
+                ansible.builtin.lineinfile:
+                  path: /var/log/nimbus/escalations.log
+                  line: "{{ inventory_hostname }}: nimbus-agent will not start — ESCALATED to a human"
+                  create: true
+                  mode: "0644"
+    act8/templates/nightwatch.txt.j2: |
+      # NIMBUS NIGHT REPORT — written by nightwatch.yml, read by whoever wakes up
+      # ok = running   maintenance = a human owns it   needs-human = we tried and stopped
+      {% for h in groups['all'] | sort %}
+      {{ h }}: {{ hostvars[h].nimbus_disposition }}
+      {% endfor %}
+    nightwatch.yml: |
+      ---
+      - name: Deploy the self-healing loop
+        ansible.builtin.import_playbook: act8/publish.yml
+
+      - name: Heal tonight's casualties
+        ansible.builtin.import_playbook: act8/heal.yml
+
+      - name: Work out where everyone stands
+        hosts: all
+        become: true
+        tasks:
+          - name: Is this box claimed by a human?
+            ansible.builtin.stat:
+              path: /etc/nimbus/maintenance
+            register: maint
+
+          - name: Is the agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: What is this box's disposition tonight?
+            ansible.builtin.set_fact:
+              nimbus_disposition: >-
+                {{ 'maintenance' if maint.stat.exists
+                   else ('ok' if agent_state.stdout == 'active' else 'needs-human') }}
+
+      - name: File the night report
+        hosts: monitor01
+        become: true
+        tasks:
+          - name: Report home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: The fleet, as it stands
+            ansible.builtin.template:
+              src: act8/templates/nightwatch.txt.j2
+              dest: /var/log/nimbus/nightwatch.txt
+              mode: "0644"
+  commands:
+    - "ansible-playbook nightwatch.yml"

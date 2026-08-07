@@ -1,0 +1,431 @@
+id: act8-03
+act: 8
+n: 3
+title: "No Laptop in the Loop"
+concept: "Pull mode: ansible-pull, a config repo the fleet serves to itself, and inverting who runs Ansible"
+hosts: [web01, web02, db01, monitor01]
+
+setup:
+  - host: web01
+    cmd: &agent |
+      mkdir -p /var/lib/nimbus /opt/nimbus/bin
+      cat > /opt/nimbus/bin/nimbus-agent <<'EOF'
+      #!/bin/bash
+      # nimbus node agent: heartbeats so the monitor knows this box is alive
+      mkdir -p /var/lib/nimbus
+      while true; do date -Iseconds > /var/lib/nimbus/heartbeat; sleep 10; done
+      EOF
+      chmod 755 /opt/nimbus/bin/nimbus-agent
+      cat > /usr/lib/systemd/system/nimbus-agent.service <<'EOF'
+      [Unit]
+      Description=Nimbus node agent
+      After=network.target
+
+      [Service]
+      Type=exec
+      ExecStart=/opt/nimbus/bin/nimbus-agent
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      systemctl daemon-reload
+      systemctl enable --now nimbus-agent
+  - host: web02
+    cmd: *agent
+  - host: db01
+    cmd: *agent
+  - host: monitor01
+    cmd: *agent
+
+briefing: |
+  > **#ops-fires** — 11:20
+  >
+  > **priya:** walk me through last night's fix again. the healer ran, it
+  > worked. who started it?
+  >
+  > **sam:** …I did. from my laptop.
+  >
+  > **priya:** and if your laptop is shut? if you're on a plane? if the
+  > VPN is the thing that's broken?
+  >
+  > **marcus:** that last one has actually happened. twice. the automation
+  > that fixes the network needs the network to reach the boxes. we called
+  > it "the ouroboros incident" and we do not talk about it.
+  >
+  > **dana:** so we invert it. right now Ansible lives on a control node
+  > and *pushes* out to the fleet. today the fleet **pulls**: monitor01
+  > publishes the healing policy as a git repo, and every box knows how to
+  > fetch that repo and run it *on itself*. no control node. no laptop. no
+  > VPN. a box that boots alone in a datacenter at 3am with nobody
+  > watching can still make itself correct.
+  >
+  > **carol:** and the policy is in git, which means it's reviewable,
+  > diffable, and revertable. I like this one. put it in the questionnaire.
+
+  Ansible is not a place, it's a program — and today it runs on the boxes
+  themselves, out of a repo the fleet hosts for itself.
+
+explainer: |
+  **Push mode is a choice, not a law.** Everything you've built so far runs
+  the same way: a control node holds the playbooks, opens SSH to N servers,
+  and pushes changes out. It's the default because it needs nothing on the
+  managed hosts. But it has a hard dependency you've never had to think
+  about — *something has to run it*, and that something has to be able to
+  reach every box, right now.
+
+  **`ansible-pull` turns the arrows around:**
+
+  ```bash
+  ansible-pull -U git://monitor01/nimbus-selfheal \
+               -d /var/lib/nimbus/pull \
+               -i inventory local.yml
+  ```
+
+  The box clones (or fast-forwards) the repo into `-d`, then runs the
+  playbook against **itself** with a local connection. No SSH. No control
+  node. If the repo is reachable, the box can make itself correct; if it
+  isn't, the box keeps running the last policy it successfully fetched.
+
+  Three details that matter:
+
+  - **`local.yml` is the conventional entry point** — ansible-pull looks
+    for it by default, which is why pull repos across the industry all have
+    a file with that name at the root.
+  - **ansible-pull limits the run to the box's own hostname.** That's why
+    the repo carries its *own* small inventory: the box has to find itself
+    in it. Entries get `ansible_connection=local` — the "connection" is a
+    fork, not a network hop. Put the fleet in a group (`[nimbus]`) and
+    target *that* group in `local.yml`, with `localhost` listed separately
+    outside it: ansible-pull's own bookkeeping wants to find `localhost` in
+    the inventory, but if your policy play says `hosts: all` the box will
+    match twice and heal itself under two different names.
+  - **There is no `delegate_to` any more.** No control node means nothing to
+    delegate *to*. Pull-mode playbooks write their evidence locally and let
+    something else collect it later. That constraint is the whole trade:
+    you gain independence and you lose the central vantage point.
+
+  **Publishing is just Ansible too.** The repo on monitor01 is created,
+  filled and committed by a normal push-mode playbook — with the same
+  probe-and-guard discipline you used on Gerald's crontabs, because `git
+  commit` is spectacularly non-idempotent:
+
+  ```yaml
+  - name: Commit whatever changed  # noqa: command-instead-of-module
+    ansible.builtin.shell: |
+      git add -A
+      git diff --cached --quiet && echo NOCHANGE || \
+        git -c user.name=nimbus -c user.email=ops@nimbus.test commit -qm "self-heal policy"
+    args:
+      chdir: /srv/nimbus-selfheal
+    register: commit
+    changed_when: "'NOCHANGE' not in commit.stdout"
+  ```
+
+  `git diff --cached --quiet` exits 0 when the index is clean — so the
+  commit only happens when the content genuinely moved, and `changed_when`
+  tells Ansible the truth about it.
+
+  **Serving it** is one `git daemon` unit on monitor01 (`--base-path=/srv
+  --export-all`), and **consuming it** is one oneshot systemd unit on every
+  box whose `ExecStart` is that `ansible-pull` line. Today you fire that
+  unit by hand to prove the mechanism. Tomorrow nobody fires it at all.
+
+objectives:
+  - "`~/nimbus/act8/selfheal/local.yml` — the healing policy, written to run *locally on the box*: same probe → guarded start, but logging to `/var/log/nimbus/selfheal.log` on the box itself (no `delegate_to` — there's no control node in a pull)"
+  - "`~/nimbus/act8/selfheal/inventory` — the repo's own inventory: the fleet's hostnames in a `[nimbus]` group, plus `localhost` outside it, all with `ansible_connection=local` (and the policy targets `hosts: nimbus`, so a box heals itself once, under its real name)"
+  - "`~/nimbus/act8/publish.yml` — pushes that policy into a git repo at `/srv/nimbus-selfheal` on monitor01, commits it *only when it changed*, and serves it with a `nimbus-git` systemd unit running `git daemon`"
+  - "The same playbook installs a `nimbus-selfheal.service` oneshot unit on every box, whose ExecStart is the `ansible-pull` line pointing at `git://monitor01/nimbus-selfheal`"
+  - "Prove the loop is closed: stop a box's agent, start `nimbus-selfheal` **on that box**, and it repairs itself without the control node touching it"
+  - "`ansible-playbook act8/publish.yml` twice reports `changed=0` — the commit task must not fire on unchanged content"
+
+hints:
+  - "Two plays in publish.yml: one on monitor01 (dir, `git init` with `creates:`, copy the two files, the guarded commit, the git-daemon unit + start it) and one on `all` (copy the nimbus-selfheal.service unit, notify a daemon-reload handler). Test the plumbing by hand first: `ansible web01 -m command -a 'git clone git://monitor01/nimbus-selfheal /tmp/t' --become`"
+  - "If `copy` can't find the policy file, remember `src:` resolves relative to the *playbook* — publish.yml lives in `act8/`, so it asks for `selfheal/local.yml`, not `act8/selfheal/local.yml`. If the clone is refused, git daemon isn't running or isn't exporting — `--base-path=/srv --export-all`, repo directly under /srv. If ansible-pull warns it can't match the host pattern, the box isn't in the repo's inventory (every hostname AND localhost, all `ansible_connection=local`). If the second publish run reports changed, it's the commit task — guard it on `git diff --cached --quiet`."
+  - |
+    The unit every box gets, exactly:
+    ```ini
+    [Unit]
+    Description=Nimbus self-heal run (ansible-pull)
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/bin/ansible-pull -U git://monitor01/nimbus-selfheal -d /var/lib/nimbus/pull -i inventory local.yml
+    ```
+    and the daemon on monitor01 is
+    `ExecStart=/usr/lib/git-core/git-daemon --reuseaddr --base-path=/srv --export-all`.
+
+checks:
+  - id: repo-is-served
+    desc: "monitor01 serves the self-heal repo over git://"
+    type: service_active
+    host: monitor01
+    service: nimbus-git
+    fail: "marcus: nimbus-git isn't running on monitor01, so there's nothing for the fleet to pull from. One systemd unit whose ExecStart is git daemon --base-path=/srv --export-all."
+  - id: repo-is-clonable
+    desc: "any box can clone the policy, and it contains local.yml + inventory"
+    type: command
+    host: web01
+    cmd: "rm -rf /tmp/quest-clone && git clone -q git://monitor01/nimbus-selfheal /tmp/quest-clone && test -f /tmp/quest-clone/local.yml && test -f /tmp/quest-clone/inventory && echo clone ok"
+    timeout: 120
+    expect: {rc: 0, stdout_contains: "clone ok"}
+    fail: "dana: web01 can't clone git://monitor01/nimbus-selfheal with both local.yml and inventory in it. Either the daemon isn't exporting, or nothing was ever committed — an empty repo clones to an empty directory and the pull silently does nothing."
+  - id: runner-uses-pull
+    desc: "every box has a self-heal unit that pulls from the repo"
+    type: file_contains
+    hosts: [all]
+    path: /etc/systemd/system/nimbus-selfheal.service
+    patterns: ["ansible-pull", "git://monitor01/nimbus-selfheal"]
+    fail: "dana: a box has no nimbus-selfheal.service running ansible-pull against git://monitor01/nimbus-selfheal. The point is that the box fetches the policy — a unit that runs a playbook already sitting on disk is push mode with extra steps."
+  - id: box-heals-itself-alone
+    desc: "a box repairs itself from the repo with no control node involved"
+    type: command
+    host: web01
+    cmd: "systemctl stop nimbus-agent && systemctl start nimbus-selfheal.service && sleep 1 && systemctl is-active nimbus-agent"
+    timeout: 180
+    expect: {rc: 0, stdout_regex: "^active$"}
+    fail: "sam: I stopped web01's agent and started nimbus-selfheal ON web01, and the agent did not come back. Run it by hand on the box and read the output — usually the pulled local.yml isn't finding the host in the repo's inventory, or the policy in the repo is an older commit than the one on your laptop."
+  - id: box-logged-its-own-repair
+    desc: "the box recorded its self-repair locally"
+    type: file_contains
+    host: web01
+    path: /var/log/nimbus/selfheal.log
+    patterns: ["web01.*agent"]
+    fail: "carol: web01 healed itself but left no local record. In pull mode there's no monitor to delegate the receipt to — the box writes its own log and we collect it later. Same `when: healed is changed` gate as yesterday."
+  - id: publish-is-idempotent
+    desc: "publishing the policy twice changes nothing the second time"
+    type: playbook_idempotent
+    playbook: "act8/publish.yml"
+    timeout: 600
+    fail: "dana: act8/publish.yml isn't idempotent. It's almost always the commit — `git commit` always makes a new commit if you let it, so guard it on whether the index actually has anything staged."
+
+solution: |
+  `~/nimbus/act8/selfheal/inventory` — the repo's own address book:
+  ```ini
+  localhost ansible_connection=local
+
+  [nimbus]
+  web01 ansible_connection=local
+  web02 ansible_connection=local
+  web03 ansible_connection=local
+  db01 ansible_connection=local
+  lb01 ansible_connection=local
+  monitor01 ansible_connection=local
+  ```
+
+  `~/nimbus/act8/selfheal/local.yml` — the policy the boxes run on themselves:
+  ```yaml
+  ---
+  - name: Nimbus self-heal (run by the box, on the box)
+    hosts: nimbus
+    become: true
+    tasks:
+      - name: Log home
+        ansible.builtin.file:
+          path: /var/log/nimbus
+          state: directory
+          mode: "0755"
+
+      - name: Is the agent running?  # noqa: command-instead-of-module
+        ansible.builtin.command: systemctl is-active nimbus-agent
+        register: agent_state
+        changed_when: false
+        failed_when: false
+
+      - name: Start it if it isn't
+        ansible.builtin.systemd_service:
+          name: nimbus-agent
+          state: started
+        when: agent_state.stdout != 'active'
+        register: healed
+
+      - name: Record it here — there is no control node to tell  # noqa: no-handler
+        ansible.builtin.lineinfile:
+          path: /var/log/nimbus/selfheal.log
+          line: "{{ inventory_hostname }}: nimbus-agent restarted by self-heal (was {{ agent_state.stdout }})"
+          create: true
+          mode: "0644"
+        when: healed is changed
+  ```
+
+  `~/nimbus/act8/publish.yml` — see the autoplay block of this mission for the
+  full file: a monitor01 play (repo dir → `git init` with `creates:` → copy
+  policy + inventory → guarded commit → git-daemon unit → started) and an
+  `all` play that drops `nimbus-selfheal.service` and reloads systemd.
+
+  ```bash
+  ansible-playbook act8/publish.yml
+  ansible web01 -m systemd_service -a 'name=nimbus-agent state=stopped' --become
+  ansible web01 -m command -a 'systemctl start nimbus-selfheal' --become   # the box fixes itself
+  ```
+
+  **Commentary.** The line worth staring at is `ansible_connection=local`.
+  Every connection plugin you've used until now opened a socket to somewhere
+  else; this one forks a process. Same modules, same facts, same idempotence
+  — Ansible genuinely does not care whether the host it's configuring is
+  across a datacenter or under its own feet.
+
+  That's what makes pull mode more than a trick. It removes the control node
+  from the *critical path* of correctness: the fleet's ability to be right no
+  longer depends on anything staying up except a git repo. Push mode is
+  better for orchestration (rolling restarts need a conductor — you can't
+  `serial: 1` a fleet that each acts alone), so real shops run both: push for
+  deliberate change, pull for continuous correctness. You now have both.
+
+debrief: |
+  > **marcus:** I pulled the plug on the VPN and stopped the agent on
+  > web02. it fixed itself anyway. it didn't even know we were gone.
+  >
+  > **carol:** "healing policy is version-controlled, reviewed before
+  > deployment, and applied by each host independently of operator
+  > access." I'm putting that sentence in the questionnaire in bold.
+  >
+  > **priya:** so what starts it now?
+  >
+  > **sam:** um. I still start it. by hand. on the box.
+  >
+  > **priya:** (writing on the whiteboard: *NOBODY GETS PAGED*) closer.
+
+  What you learned: `ansible-pull`, `local.yml` as the conventional entry
+  point, repo-carried inventories with `ansible_connection=local`, why
+  `delegate_to` doesn't exist in pull mode, guarded `git commit`, and the
+  real tradeoff between push (orchestration) and pull (independence).
+
+autoplay:
+  files:
+    act8/selfheal/inventory: |
+      localhost ansible_connection=local
+
+      [nimbus]
+      web01 ansible_connection=local
+      web02 ansible_connection=local
+      web03 ansible_connection=local
+      db01 ansible_connection=local
+      lb01 ansible_connection=local
+      monitor01 ansible_connection=local
+    act8/selfheal/local.yml: |
+      ---
+      - name: Nimbus self-heal (run by the box, on the box)
+        hosts: nimbus
+        become: true
+        tasks:
+          - name: Log home
+            ansible.builtin.file:
+              path: /var/log/nimbus
+              state: directory
+              mode: "0755"
+
+          - name: Is the agent running?  # noqa: command-instead-of-module
+            ansible.builtin.command: systemctl is-active nimbus-agent
+            register: agent_state
+            changed_when: false
+            failed_when: false
+
+          - name: Start it if it isn't
+            ansible.builtin.systemd_service:
+              name: nimbus-agent
+              state: started
+            when: agent_state.stdout != 'active'
+            register: healed
+
+          - name: Record it here — there is no control node to tell  # noqa: no-handler
+            ansible.builtin.lineinfile:
+              path: /var/log/nimbus/selfheal.log
+              line: "{{ inventory_hostname }}: nimbus-agent restarted by self-heal (was {{ agent_state.stdout }})"
+              create: true
+              mode: "0644"
+            when: healed is changed
+    act8/publish.yml: |
+      ---
+      - name: Publish the healing policy the fleet pulls
+        hosts: monitor01
+        become: true
+        tasks:
+          - name: Repo home
+            ansible.builtin.file:
+              path: /srv/nimbus-selfheal
+              state: directory
+              mode: "0755"
+
+          - name: It is a git repo  # noqa: command-instead-of-module
+            ansible.builtin.command: git init -q /srv/nimbus-selfheal
+            args:
+              creates: /srv/nimbus-selfheal/.git
+
+          - name: The policy itself
+            ansible.builtin.copy:
+              src: selfheal/local.yml
+              dest: /srv/nimbus-selfheal/local.yml
+              mode: "0644"
+
+          - name: The inventory the boxes find themselves in
+            ansible.builtin.copy:
+              src: selfheal/inventory
+              dest: /srv/nimbus-selfheal/inventory
+              mode: "0644"
+
+          - name: Commit whatever changed  # noqa: command-instead-of-module
+            ansible.builtin.shell: |
+              git add -A
+              git diff --cached --quiet && echo NOCHANGE || \
+                git -c user.name=nimbus -c user.email=ops@nimbus.test commit -qm "self-heal policy"
+            args:
+              chdir: /srv/nimbus-selfheal
+            register: commit
+            changed_when: "'NOCHANGE' not in commit.stdout"
+
+          - name: The daemon that serves it
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-git.service
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal config repo
+                After=network.target
+
+                [Service]
+                ExecStart=/usr/lib/git-core/git-daemon --reuseaddr --base-path=/srv --export-all
+                Restart=always
+
+                [Install]
+                WantedBy=multi-user.target
+            notify: Restart git daemon
+
+          - name: Serving
+            ansible.builtin.systemd_service:
+              name: nimbus-git
+              state: started
+              enabled: true
+              daemon_reload: true
+
+        handlers:
+          - name: Restart git daemon
+            ansible.builtin.systemd_service:
+              name: nimbus-git
+              state: restarted
+              daemon_reload: true
+
+      - name: Every box can heal itself
+        hosts: all
+        become: true
+        tasks:
+          - name: The self-heal runner
+            ansible.builtin.copy:
+              dest: /etc/systemd/system/nimbus-selfheal.service
+              mode: "0644"
+              content: |
+                [Unit]
+                Description=Nimbus self-heal run (ansible-pull)
+                After=network.target
+
+                [Service]
+                Type=oneshot
+                ExecStart=/usr/bin/ansible-pull -U git://monitor01/nimbus-selfheal -d /var/lib/nimbus/pull -i inventory local.yml
+            notify: Reload systemd
+
+        handlers:
+          - name: Reload systemd
+            ansible.builtin.systemd_service:
+              daemon_reload: true
+  commands:
+    - "ansible-playbook act8/publish.yml"
