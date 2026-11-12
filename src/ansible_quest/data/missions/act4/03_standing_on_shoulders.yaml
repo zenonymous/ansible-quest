@@ -5,6 +5,14 @@ title: "Standing on Shoulders"
 concept: "Collections and Galaxy: FQCNs, requirements.yml, installing shared code"
 hosts: [web01, web02, db01]
 
+art: |2
+         «white».«/»       «bright_yellow»*«/»        «white».«/»      «bright_yellow»*«/»
+            «bright_black».-~~~~~~~-.«/»
+       «bright_yellow»*«/»   «bright_black»/«/»   «white».---.«/»   «bright_black»\«/»      «white».«/»
+          «bright_black»|«/»   «white»(«/»  «bright_yellow»*«/»  «white»)«/»   «bright_black»|«/»   «bright_yellow»*«/»
+       «white».«/»   «bright_black»\«/»   «white»'---'«/»   «bright_black»/«/»
+            «bright_black»'-~~~~~~~-'«/»    «white».«/»
+         «bright_yellow»*«/»        «white».«/»       «bright_yellow»*«/»
 briefing: |
   > **#ops-fires** — 13:20
   >

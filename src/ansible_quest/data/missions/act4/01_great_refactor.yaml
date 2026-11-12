@@ -5,6 +5,15 @@ title: "The Great Refactor"
 concept: "Roles: structure by convention (tasks/handlers/templates/defaults), reuse"
 hosts: [web01, web02, db01]
 
+art: |2
+        «magenta».-------------------.«/»
+        «magenta»|«/»  «bright_black».------------«/»«magenta»-.«/»  «magenta»|«/»
+        «magenta»|«/»  «bright_black»|«/»     «bright_black»___«/»     «magenta»|«/»  «magenta»|«/»
+        «magenta»|«/»  «bright_black»'------------«/»«magenta»-'«/»  «magenta»|«/»
+        «magenta»|«/»  «bright_black».------------«/»«magenta»-.«/»  «magenta»|«/»
+        «magenta»|«/»  «bright_black»|«/»     «bright_black»___«/»     «magenta»|«/»  «magenta»|«/»
+        «magenta»|«/»  «bright_black»'------------«/»«magenta»-'«/»  «magenta»|«/»
+        «magenta»'-------------------'«/»
 briefing: |
   > **#ops-fires** — monday, 09:15
   >

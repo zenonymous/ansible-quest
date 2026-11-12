@@ -5,6 +5,13 @@ title: "Module Operandi"
 concept: "Writing a custom module: library/, AnsibleModule, idempotence and check mode from the inside"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+         «bright_black».--.«/»  «bright_black».--.«/»  «bright_black».--.«/»
+        «bright_magenta»(«/»    «bright_magenta»)(«/»    «bright_magenta»)(«/»    «bright_magenta»)«/»
+       «bright_magenta».---------------------.«/»
+       «bright_magenta»|«/»                     «bright_magenta»|«/»
+       «bright_magenta»|«/»                     «bright_magenta»|«/»
+       «bright_magenta»'---------------------'«/»
 briefing: |
   > **#ops-fires** — 09:40
   >

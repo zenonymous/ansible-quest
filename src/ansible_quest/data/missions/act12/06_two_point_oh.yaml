@@ -5,6 +5,16 @@ title: "Two Point Oh"
 concept: "Capstone: shipping a major version — a real breaking change, a migration path, and every gate green from a clean-room install"
 hosts: [web01, cache01, db02]
 
+art: |2
+              «bright_white»/\«/»
+             «bright_white»/«/»  «bright_white»\«/»
+            «bright_white»|«/»    «bright_white»|«/»
+            «bright_white»|«/» «bright_yellow»2«/»  «bright_white»|«/»
+            «bright_white»|«/» «bright_yellow»0«/»  «bright_white»|«/»
+           «bright_white»/|«/»    «bright_white»|\«/»
+          «bright_white»'_|____|_'«/»
+              «bright_red»/\«/»
+             «bright_red»(«/»  «bright_red»)«/»
 briefing: |
   > **#ops-fires** — friday, 14:20
   >

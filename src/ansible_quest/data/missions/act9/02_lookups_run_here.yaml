@@ -20,6 +20,15 @@ workspace_files:
   data/silverpine.license: |
     SPL-2019-8842-NIMBUS
 
+art: |2
+          «bright_green».-------------.«/»
+       «bright_green»<--|«/»             «bright_green»|«/»
+          «bright_green»'------+------'«/»
+          «bright_green».------+------.«/»
+          «bright_green»|«/»             «bright_green»|-->«/»
+          «bright_green»'-------------'«/»
+                «bright_black»|«/»
+              «bright_black»__|__«/»
 briefing: |
   > **#ops-fires** — 14:40
   >

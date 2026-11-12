@@ -5,6 +5,14 @@ title: "Don't Restart It Twice"
 concept: "Handlers and notify — reacting to change exactly once, at the end"
 hosts: [web01, web02, db01]
 
+art: |2
+            «bright_yellow».-------.«/»
+           «bright_yellow»/«/»         «bright_yellow»\«/»
+          «bright_yellow»|«/»           «bright_yellow»|«/»
+         «bright_yellow»/«/»             «bright_yellow»\«/»
+        «bright_yellow»'---------------'«/»
+              «bright_yellow»(«/» «bright_white»o«/» «bright_yellow»)«/»
+          «bright_black»~«/»     «bright_black»|«/»     «bright_black»~«/»
 briefing: |
   > **#ops-fires** — 14:31
   >

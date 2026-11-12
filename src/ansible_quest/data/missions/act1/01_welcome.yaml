@@ -5,6 +5,14 @@ title: "Welcome to the Dumpster Fire"
 concept: "What Ansible is — agentless automation over SSH; control node vs managed nodes"
 hosts: [web01]
 
+art: |2
+          «bright_yellow»)«/»   «bright_yellow»(«/»   «bright_yellow»)«/»
+        «red»(«/»   «red»)«/»   «red»(«/»   «red»)«/»
+         «bright_yellow»(«/»   «bright_yellow»)«/»  «bright_yellow»(«/»   «bright_yellow»)«/»
+     «bright_black».-------------------.«/»
+     «bright_black»|«/»   «bold white»N«/» «bold white»I«/» «bold white»M«/» «bold white»B«/» «bold white»U«/» «bold white»S«/»     «bright_black»|«/»
+     «bright_black»|___________________|«/»
+      «bright_black»(O)«/»             «bright_black»(O)«/»
 briefing: |
   > **#ops-fires** — 09:02
   >

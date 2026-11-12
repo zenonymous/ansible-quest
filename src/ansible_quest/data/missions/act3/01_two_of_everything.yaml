@@ -5,6 +5,12 @@ title: "Two of Everything"
 concept: "Variables: group_vars/, host_vars/, precedence; {{ templating }} in tasks"
 hosts: [web01, web02, db01]
 
+art: |2
+      «yellow».-----------.«/»   «yellow».-----------.«/»
+      «yellow»|«/» «bright_green»o«/» «bright_black»=======«/» «yellow»|«/»   «yellow»|«/» «bright_green»o«/» «bright_black»=======«/» «yellow»|«/»
+      «yellow»|«/» «bright_green»o«/» «bright_black»=======«/» «yellow»|«/»   «yellow»|«/» «bright_green»o«/» «bright_black»=======«/» «yellow»|«/»
+      «yellow»'-----------'«/»   «yellow»'-----------'«/»
+         «bright_black»|«/» «bright_black»|«/» «bright_black»|«/» «bright_black»|«/»         «bright_black»|«/» «bright_black»|«/» «bright_black»|«/» «bright_black»|«/»
 briefing: |
   > **#ops-fires** — monday, 09:06
   >

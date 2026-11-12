@@ -5,6 +5,15 @@ title: "The Last Script"
 concept: "Writing an inventory plugin: DOCUMENTATION, verify_file and parse — promoting a hand-rolled script into something the collection ships"
 hosts: [web01, cache01, db02]
 
+art: |2
+           «bright_black»||«/»       «bright_black»||«/»
+           «white»||«/»       «white»||«/»
+        «bright_yellow».--++-------++--.«/»
+        «bright_yellow»|«/»               «bright_yellow»|«/»
+        «bright_yellow»|«/»               «bright_yellow»|«/»
+        «bright_yellow»'-------+-------'«/»
+                «bright_black»|«/»
+                «bright_black»'---.«/»
 briefing: |
   > **#ops-fires** — 09:40
   >

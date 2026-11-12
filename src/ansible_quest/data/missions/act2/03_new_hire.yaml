@@ -15,6 +15,16 @@ workspace_files:
     3. usermod -aG sudo   <- EVERYONE gets sudo, less tickets that way
     4. some boxes have the account, some don't. keeps things interesting
 
+art: |2
+          «bright_black».--.«/»   «bright_black».--.«/»
+       «white».----------------.«/»
+       «white»|«/»  «white».----------.«/»  «white»|«/»
+       «white»|«/»  «white»|«/»  «bright_cyan»o«/»    «bright_cyan»o«/»  «white»|«/»  «white»|«/»
+       «white»|«/»  «white»|«/»     «bright_cyan»v«/»    «white»|«/»  «white»|«/»
+       «white»|«/»  «white»'----------'«/»  «white»|«/»
+       «white»|«/»   «green»__________«/»   «white»|«/»
+       «white»|«/»   «green»______«/»       «white»|«/»
+       «white»'----------------'«/»
 briefing: |
   > **#ops-fires** — 14:03
   >

@@ -5,6 +5,14 @@ title: "Full Throttle"
 concept: "Making Ansible fast — forks, pipelining, strategy: free, throttle, and measuring with profile_tasks"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+          «bright_black»_.-'''-._«/»
+        «bright_black».'«/»    «bright_red»|«/»    «bright_black»'.«/»
+       «bright_black»/«/»   «white»\«/»  «bright_red»|«/»  «white»/«/»   «bright_black»\«/»
+      «bright_black»|«/»     «white»\«/» «bright_red»|«/» «white»/«/»     «bright_black»|«/»
+      «bright_black»|«/»      «white»\«/»«bright_red»|«/»«white»/«/»      «bright_black»|«/»
+       «bright_black»'.«/»     «bright_red»o«/»     «bright_black».'«/»
+         «bright_black»'-._____.-'«/»
 briefing: |
   > **#ops-fires** — 08:47
   >

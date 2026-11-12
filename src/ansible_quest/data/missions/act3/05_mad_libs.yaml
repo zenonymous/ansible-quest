@@ -5,6 +5,15 @@ title: "Mad Libs for Servers"
 concept: "Jinja2 templates and the template module — files computed per host"
 hosts: [web01, web02, db01]
 
+art: |2
+         «magenta».---------------.«/»
+         «magenta»|«/»   «bright_white»~~~~~~~~~«/»   «magenta»|«/»
+         «magenta»'---------------'«/»
+          «bright_black»|«/»  «bright_black»|«/»  «bright_black»|«/»  «bright_black»|«/»  «bright_black»|«/»
+          «yellow»v«/»  «yellow»v«/»  «yellow»v«/»  «yellow»v«/»  «yellow»v«/»
+         «yellow».-.«/»   «yellow».-.«/»   «yellow».-.«/»
+        «yellow»(«/» «bright_white»A«/» «yellow»)«/» «yellow»(«/» «bright_white»B«/» «yellow»)«/» «yellow»(«/» «bright_white»C«/» «yellow»)«/»
+         «yellow»'-'«/»   «yellow»'-'«/»   «yellow»'-'«/»
 briefing: |
   > **#ops-fires** — 15:49
   >

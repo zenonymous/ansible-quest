@@ -5,6 +5,15 @@ title: "Know Your Fleet"
 concept: "Facts (ansible_facts), using them in tasks, and when: conditionals"
 hosts: [web01, web02, db01]
 
+art: |2
+             «bright_black»________«/»
+           «white».«/»«bright_cyan»'«/»        «bright_cyan»'«/»«white».«/»
+          «bright_cyan»/«/»  «white».«/»  «white».«/»  «white».«/»   «bright_cyan»\«/»
+         «bright_cyan»|«/»  «white».«/»  «white».«/»  «white».«/»  «white».«/»  «bright_cyan»|«/»
+          «bright_cyan»\«/»  «white».«/»  «white».«/»  «white».«/»   «bright_cyan»/«/»
+           «bright_cyan»'«/»«white».«/»«bright_black»________«/»«white».«/»«bright_cyan»'«/»
+                «yellow»\\«/»
+                 «yellow»\\«/»
 briefing: |
   > **#ops-fires** — 10:22
   >

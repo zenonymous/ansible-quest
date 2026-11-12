@@ -1,0 +1,48 @@
++==========================================================================+
+|                                                                          |
+|   A N S I B L E   Q U E S T                                              |
+|   ------------------------------                                         |
+|                                                                          |
+|  Gerald is gone.  Gerald was "the server guy".  Everything               |
+|  Gerald knew left with Gerald.                                           |
+|                                                                          |
+|  You are Nimbus Labs' new ops hire.  web01 is making a beeping           |
+|  noise, the production database password is on a Post-It facing          |
+|  a window, and the CEO has just sold a status-page platform to a         |
+|  bank.  There is no runbook.  There is a text file that says             |
+|  "start it again HARDER".                                                |
+|                                                                          |
+|  Twelve acts.  Sixty-eight missions.  One fleet that has never           |
+|  once been correct at the same time.                                     |
+|                                                                          |
+|  * 68 hand-built missions, from `ansible --version` to shipping a        |
+|    semantically versioned collection with a deprecation path             |
+|  * Every objective validated against REAL state on REAL containerised    |
+|    servers -- your playbook text is never graded, only what it DID       |
+|  * A workspace that persists: the inventory you write in Act 1 still     |
+|    resolves in Act 12, and Act 3 can break Act 9 from a distance         |
+|  * Write a module.  Write a filter.  Write an inventory plugin.  Inherit |
+|    somebody else's broken repo and fix it at 2 a.m.                      |
+|  * Full supporting cast: dana, carol, priya, marcus, bob, sam, and the   |
+|    ghost of Gerald, who still has root                                   |
+|                                                                          |
+|  .------------------.   .------------------.   .------------------.      |
+|  | quest check 4.2  |   | 03:47   web02    |   | ACT 7  8 of 8    |      |
+|  |                  |   |                  |   |                  |      |
+|  | + role installed |   |  agent: FAILED   |   | ##############   |      |
+|  | + defaults kept  |   |  healer: armed   |   | monitor01 joined |      |
+|  | x motto not set  |   |  pager: silent   |   | zero edits       |      |
+|  '------------------'   '------------------'   '------------------'      |
+|                                                                          |
+|  SYSTEM REQUIREMENTS                                                     |
+|    Debian 13 (trixie) or similar  ·  Docker, with systemd-capable        |
+|    containers  ·  Python 3.11+  ·  4 GB RAM  ·  ~3 GB disk for images    |
+|    Proxmox LXC: privileged, nesting=1, keyctl=1                          |
+|    NOT COMPATIBLE WITH: guessing                                         |
+|                                                                          |
+|  |||| | ||| |||| || | |||| ||| |     (c) 2026 Nimbus Interactive         |
+|  ||| ||| | || ||| |||| | || ||||     All rights reserved.                |
+|  0 12345 67890 5                     Gerald is not a real person.        |
+|                                      Probably.                           |
+|                                                                          |
++==========================================================================+

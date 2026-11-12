@@ -33,6 +33,12 @@ workspace_files:
               host={{ inventory_hostname }}
               accounts={{ accounts.stdout | trim }}
 
+art: |2
+        «bright_black».---------.«/»     «bright_black».---------.«/»
+       «white»|«/»  «bright_green»o«/»     «bright_green»o«/»  «white»|«/»   «white»|«/»  «bright_red»o«/»     «bright_red»o«/»  «white»|«/»
+       «white»|«/»     «bright_black»^«/»     «white»|«/»   «white»|«/»     «bright_black»^«/»     «white»|«/»
+       «white»|«/»   «bright_green»\___/«/»   «white»|«/»   «white»|«/»   «bright_red»/---\«/»   «white»|«/»
+        «bright_black»'---------'«/»     «bright_black»'---------'«/»
 briefing: |
   > **#ops-fires** — 10:50
   >

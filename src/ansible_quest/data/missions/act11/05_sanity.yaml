@@ -44,6 +44,12 @@ workspace_files:
     class FilterModule(object):
         def filters(self): return {"bytes_human": bytes_human}
 
+art: |2
+        «bright_black».---------------------------.«/»
+        «blue»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «white»|«/» «blue»|«/»
+        «blue»|«/»                           «blue»|«/»
+        «bright_black»'---------------------------'«/»
+          «bright_black»1«/»   «bright_black»2«/»   «bright_black»3«/»   «bright_black»4«/»   «bright_black»5«/»   «bright_black»6«/»   «bright_black»7«/»
 briefing: |
   > **#ops-fires** — 11:30
   >

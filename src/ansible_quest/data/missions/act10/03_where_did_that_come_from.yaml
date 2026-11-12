@@ -30,6 +30,13 @@ workspace_files:
               host={{ inventory_hostname }}
               retention={{ sp_retention | default(999) }}
 
+art: |2
+          «bright_black».«/»«bright_red»---------«/»«bright_black».«/»
+        «bright_black».'«/»  «bright_black».......«/»  «bright_black»'.«/»
+       «bright_red»|«/»  «bright_black».'«/»   «bright_black»_«/»   «bright_black»'.«/»  «bright_red»|«/»
+       «bright_red»|«/»  «bright_red»|«/»   «bright_white»(o«/»«bright_red»)«/»   «bright_red»|«/»  «bright_red»|------«/»«bright_black».....«/»
+        «bright_black»'.«/» «bright_black»'._____.'«/» «bright_black».'«/»          «bright_black»'''.....«/»
+          «bright_black»'«/»«bright_red»---------«/»«bright_black»'«/»                    «bright_black»''«/»
 briefing: |
   > **#ops-fires** — 13:05
   >

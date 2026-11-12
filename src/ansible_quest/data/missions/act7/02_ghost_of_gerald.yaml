@@ -26,6 +26,13 @@ setup:
   - host: lb01
     cmd: *gerald_account
 
+art: |2
+          «white».-----------.«/»
+         «white»/«/»   «bright_black»o«/»     «bright_black»o«/»   «white»\«/»
+        «white»|«/»       «bright_black»^«/»       «white»|«/»
+        «white»|«/»     «white»\«/»«bright_black»___«/»«white»/«/»     «white»|«/»
+         «white»\«/»             «white»/«/»
+          «white»'-v--v--v--v'«/»
 briefing: |
   > **#ops-fires** — 09:12
   >

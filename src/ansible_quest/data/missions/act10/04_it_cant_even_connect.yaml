@@ -36,6 +36,12 @@ workspace_files:
               host={{ inventory_hostname }}
               managed=yes
 
+art: |2
+       «bright_black».-----.«/»                    «bright_black».-----.«/»
+       «white»|«/» «bright_yellow»====«/»«white»|«/»«bright_yellow»--«/»«bright_black»\«/»              «bright_black»/«/»«bright_yellow»--«/»«bright_black»|«/»«white»=«/»«bright_yellow»===«/» «bright_black»|«/»
+       «bright_black»'-----'«/»   «bright_black»\«/»            «bright_black»/«/»   «bright_black»'-----'«/»
+                  «bright_red»'«/»«bright_yellow»-«/»«bright_red».«/»      «bright_red».«/»«bright_yellow»-«/»«bright_red»'«/»
+                     «bright_red»>«/»    «bright_red»<«/»
 briefing: |
   > **#ops-fires** — 15:20
   >

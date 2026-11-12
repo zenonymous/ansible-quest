@@ -58,6 +58,7 @@ class Mission:
     checks: list[dict]
     solution: str
     debrief: str
+    art: str = ""                                            # decorative header (see ui.render_art)
     setup: list[dict] = field(default_factory=list)          # docker exec cmds after fresh env
     workspace_files: dict[str, str] = field(default_factory=dict)  # story props dropped in workspace
     autoplay: dict = field(default_factory=dict)             # executable reference solution (tests)
@@ -127,6 +128,7 @@ def _load_file(path: Path) -> Mission:
         checks=list(data["checks"]),
         solution=data["solution"],
         debrief=data["debrief"],
+        art=data.get("art", ""),
         setup=list(data.get("setup", [])),
         workspace_files=dict(data.get("workspace_files", {})),
         autoplay=dict(data.get("autoplay", {})),

@@ -17,6 +17,15 @@ workspace_files:
       ]
     }
 
+art: |2
+        «bright_yellow».-----------------.«/»
+        «bright_yellow»|«/»                 «bright_yellow»|«/»
+         «bright_yellow»\«/»   «bright_white»~~~~~~~~~«/»   «bright_yellow»/«/»
+          «bright_yellow»\«/»   «bright_white»~~~~~~~«/»   «bright_yellow»/«/»
+           «bright_yellow»\«/»           «bright_yellow»/«/»
+            «bright_yellow»\«/»         «bright_yellow»/«/»
+             «bright_yellow»'--.«/»  «bright_yellow».--'«/»
+                «bright_yellow»'--'«/»
 briefing: |
   > **#ops-fires** — 10:20
   >

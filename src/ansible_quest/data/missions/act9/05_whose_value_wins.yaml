@@ -28,6 +28,15 @@ workspace_files:
         limits:
           timeout: 120
 
+art: |2
+                   «bright_red»(o)«/»
+         «bright_green».----------«/»«bright_red»|«/»«bright_green»----------.«/»
+         «bright_green»|«/»  «bright_white»~~~~~~~~~~~~~~~~~«/»  «bright_green»|«/»
+         «bright_green»|---------------------|«/»
+         «bright_black»|«/»                     «bright_black»|«/»
+         «bright_black»|---------------------|«/»
+         «bright_black»|«/»                     «bright_black»|«/»
+         «bright_black»'---------------------'«/»
 briefing: |
   > **#ops-fires** — 15:50
   >

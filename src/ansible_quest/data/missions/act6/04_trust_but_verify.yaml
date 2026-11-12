@@ -5,6 +5,13 @@ title: "Trust but Verify"
 concept: "Molecule: test roles in disposable instances — converge, idempotence, verify"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+        «bright_black»________________«/»
+       «white»/\«/» «white»\«/» «white»\«/» «white»\«/» «white»\«/» «white»\«/» «white»\«/» «white»\/«/»
+      «white»/__\_\_\_\_\_\_\/«/»
+      «bright_blue»|«/»                «bright_blue»|«/»
+      «bright_blue»|«/»   «bright_white»T«/» «bright_white»A«/» «bright_white»K«/» «bright_white»E«/»  «bright_white»1«/»   «bright_blue»|«/»
+      «bright_blue»|________________|«/»
 briefing: |
   > **#ops-fires** — 11:05
   >

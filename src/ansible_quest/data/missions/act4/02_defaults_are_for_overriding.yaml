@@ -5,6 +5,13 @@ title: "Defaults Are for Overriding"
 concept: "Role defaults vs vars; the override contract; one role, many configurations"
 hosts: [web01, web02, db01]
 
+art: |2
+          «bright_magenta».---------------.«/»
+         «bright_magenta»/_______________/«/»
+        «magenta».---------------.«/»
+       «magenta»/_______________/«/»
+      «bright_black».---------------.«/»
+      «bright_black»|_______________|«/»
 briefing: |
   > **#ops-fires** — 10:41
   >

@@ -172,6 +172,12 @@ setup:                 # optional: docker-exec commands to stage the scenario
 workspace_files:       # optional: story props dropped into ~/nimbus (never clobbers)
   legacy/old-script.sh: |
     ...
+art: |2                # optional: decorative ascii above the briefing.
+                       # NOT rich markup — colour it with «style»...«/»
+                       # (ascii is full of \ and [, which markup eats).
+                       # Keep it under 70 columns. Use the literal `|2`:
+                       # plain `|` infers the block indent from line one and
+                       # chokes when a later line is less indented.
 briefing: |            # the story (markdown; rendered in terminal)
 explainer: |           # teach the new concept, with examples
 objectives: [...]      # what state, which hosts
@@ -262,4 +268,12 @@ src/ansible_quest/
   data/hosts.yaml            the host registry (stable ports, groups)
   data/missions/act*/        68 missions, pure YAML
 tests/                       unit tests + autoplay E2E harness
+tools/make_artwork.py        regenerates the files in docs/
+docs/boxart-front.txt        cover art, if this had shipped on a CD-ROM
+docs/boxart-back.txt         ...and the back of the box
+docs/campaign-map.txt        a sea chart: one isle per act, one landmark per mission
+docs/campaign-map-prompt.md  the brief the chart is drawn from, for regenerating it
 ```
+
+The chart draws one landmark per mission, so re-run `python tools/make_artwork.py`
+after adding or removing one.

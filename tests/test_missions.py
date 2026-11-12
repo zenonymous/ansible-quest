@@ -117,6 +117,31 @@ def test_act_fleet_growth():
     assert fleet_by_act[12] <= fleet_by_act[9] | fleet_by_act[8]
 
 
+def test_every_mission_has_renderable_art():
+    """Art is decorative, but a malformed tag would corrupt the whole briefing."""
+    from ansible_quest import ui
+
+    for m in ALL:
+        assert m.art, f"{m.id}: no art"
+        plain = ui.render_art(m.art.strip("\n")).plain
+        assert "«" not in plain and "»" not in plain, f"{m.id}: unparsed art tag"
+        lines = plain.split("\n")
+        # must fit the briefing panel on an 80-column terminal (2 border + 4 padding)
+        assert max(len(ln) for ln in lines) <= 70, f"{m.id}: art too wide"
+        assert not any(ln.rstrip() != ln for ln in lines), f"{m.id}: trailing whitespace"
+
+
+def test_art_tags_are_balanced():
+    from ansible_quest import ui
+
+    for m in ALL:
+        depth = 0
+        for tag in ui._ART_TAG.findall(m.art):
+            depth += -1 if tag == "/" else 1
+            assert depth >= 0, f"{m.id}: art closes a style that was never opened"
+        assert depth == 0, f"{m.id}: art leaves {depth} style(s) open"
+
+
 def test_unknown_check_type_rejected(tmp_path):
     bad = tmp_path / "act1"
     bad.mkdir()

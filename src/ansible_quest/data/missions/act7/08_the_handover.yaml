@@ -5,6 +5,12 @@ title: "The Handover"
 concept: "Capstone: import_playbook + tags compose the act into ops.yml — one command runs the night shift, even on a box that didn't exist yesterday"
 hosts: [web01, web02, web03, db01, lb01, monitor01]
 
+art: |2
+        «bright_black».--.«/»                 «bright_black».--.«/»
+       «bright_magenta»/«/»    «bright_magenta»\_______________/«/»    «bright_magenta»\«/»
+      «bright_magenta»|«/»       «bright_yellow»===========«/»        «bright_magenta»|«/»
+       «bright_magenta»\«/»    «bright_magenta»/«/»               «bright_magenta»\«/»    «bright_magenta»/«/»
+        «bright_black»'--'«/»                 «bright_black»'--'«/»
 briefing: |
   > **#ops-fires** — friday, 08:30. there's cake. it's 8:30 in the
   > MORNING and there's cake.

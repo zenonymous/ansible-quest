@@ -16,6 +16,14 @@ workspace_files:
     ssh $1 "echo '<p>back soon - nimbus ops</p>' | sudo tee -a /var/www/html/maint/index.html"
     echo "done. DO NOT RUN AGAIN (the page doubles)"
 
+art: |2
+          «green».-------------.«/»
+         «green»/«/»   «bright_black»_________«/»   «green»\«/»
+        «green»|«/»   «green»/«/»         «green»\«/»   «green»|«/»
+        «bright_green»v«/»  «green»|«/»           «green»|«/»  «bright_green»^«/»
+        «green»|«/»   «green»\«/»«bright_black»_________«/»«green»/«/»   «green»|«/»
+         «green»\«/»               «green»/«/»
+          «green»'-------------'«/»
 briefing: |
   > **#ops-fires** — 11:12
   >

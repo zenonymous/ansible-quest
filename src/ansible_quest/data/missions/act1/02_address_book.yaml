@@ -5,6 +5,14 @@ title: "The Address Book"
 concept: "Inventory (INI format), groups, connection variables, ansible.cfg"
 hosts: [web01, db01, legacy-mail]
 
+art: |2
+        «white».--------------.«/»
+       «white»/«/»              «white»/|«/»
+      «white»+--------------+«/» «white»|«/»  «yellow»o«/»
+      «white»|«/»  «bright_black»~~~~~~~~~~«/»  «white»|«/» «white»|«/»  «yellow»o«/»
+      «white»|«/»  «bright_black»~~~~~~~~~~«/»  «white»|«/» «white»|«/»  «yellow»o«/»
+      «white»|«/»  «bright_black»~~~~~~~~~~«/»  «white»|/«/»
+      «white»+--------------+«/»
 briefing: |
   > **#ops-fires** — 09:14
   >

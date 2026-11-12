@@ -38,6 +38,12 @@ setup:
   - host: monitor01
     cmd: *agent
 
+art: |2
+         «bright_black».-------.«/»              «bright_yellow».-----.«/»
+       «bright_black».'«/»    «white»|«/»    «bright_black»'.«/»            «bright_yellow»(«/»   «bright_yellow»o«/»   «bright_black»)«/»
+      «bright_black»|«/»      «white»*«/»      «bright_black»|«/»            «bright_yellow»'--+--«/»«bright_black»'«/»
+       «bright_black»'.«/»         «bright_black».'«/»                 «bright_black»|«/»
+         «bright_black»'-------'«/»                 «bright_black»__|__«/»
 briefing: |
   > **#ops-fires** — 14:05
   >

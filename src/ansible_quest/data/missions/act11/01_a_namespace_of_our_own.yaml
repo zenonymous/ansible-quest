@@ -5,6 +5,14 @@ title: "A Namespace of Our Own"
 concept: "Collections: namespace.name layout, galaxy.yml, collections_path, and a role addressed by its fully-qualified name"
 hosts: [web01, cache01]
 
+art: |2
+       «bright_black».-------------------------.«/»
+       «blue»|«/»  «bright_black».-------------------.«/»  «blue»|«/»
+       «blue»|«/»  «bright_black»|«/»                   «bright_black»|«/»  «blue»|«/»
+       «blue»|«/»  «bright_black»|«/»    «bright_black»~~~~~~~~~~~«/»    «bright_black»|«/»  «blue»|«/»
+       «blue»|«/»  «bright_black»|«/»                   «bright_black»|«/»  «blue»|«/»
+       «blue»|«/»  «bright_black»'-------------------'«/»  «blue»|«/»
+       «bright_black»'-------------------------'«/»
 briefing: |
   > **#ops-fires** — 10:15
   >

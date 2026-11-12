@@ -5,6 +5,13 @@ title: "Speak YAML"
 concept: "YAML inventory format; group hierarchies with children"
 hosts: [web01, db01, legacy-mail]
 
+art: |2
+       «white»_________________________«/»
+      «white»(«/»  «cyan»~~~~~~~~~~~~~~~~~~~~~«/»  «white»)«/»
+      «white»|«/»    «cyan»~~~~~~~~~~~~~~~~~«/»    «white»|«/»
+      «white»|«/»      «cyan»~~~~~~~~~~~~~«/»      «white»|«/»
+      «white»|«/»    «cyan»~~~~~~~~~~~~~~~~~«/»    «white»|«/»
+      «white»(_________________________)«/»
 briefing: |
   > **#ops-fires** — 11:40
   >

@@ -5,6 +5,14 @@ title: "Group Therapy"
 concept: "Inventory plugins: constructed groups, inventory directories, composing sources"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+         «red»_..--.._«/»        «red»_..--.._«/»
+       «red».'«/»        «red»'.«/»    «red».'«/»        «red»'.«/»
+      «red»/«/»            «red»\«/»  «red»/«/»            «red»\«/»
+     «red»|«/»              «bright_yellow»><«/»              «red»|«/»
+      «red»\«/»            «red»/«/»  «red»\«/»            «red»/«/»
+       «red»'.«/»        «red».'«/»    «red»'.«/»        «red».'«/»
+         «red»'--..--'«/»        «red»'--..--'«/»
 briefing: |
   > **#ops-fires** — 10:36
   >

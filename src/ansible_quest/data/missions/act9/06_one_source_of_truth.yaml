@@ -49,6 +49,13 @@ workspace_files:
       ]
     }
 
+art: |2
+       «bright_black».---------------------.«/»
+       «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/»
+       «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/»
+       «bright_black»|«/»«bright_white»=====================«/»«bright_black»|«/»
+       «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/» «bright_green»|«/»
+       «bright_black»'---------------------'«/»
 briefing: |
   > **#ops-fires** — friday, 16:10
   >

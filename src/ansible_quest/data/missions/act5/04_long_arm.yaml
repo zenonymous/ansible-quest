@@ -5,6 +5,15 @@ title: "The Long Arm"
 concept: "delegate_to and run_once — doing a task about one host, on another"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+       «bright_black».-----.«/»
+       «bright_black»|«/»  «bright_red»o«/»  «bright_black»|«/»
+       «bright_black»'--+--'«/»
+          «bright_black»|________________«/»
+                           «bright_black»\«/»
+                       «white».----+----.«/»
+                       «white»|«/»   «bright_red»===«/»   «white»|«/»
+                       «white»'---------'«/»
 briefing: |
   > **#ops-fires** — 13:44
   >

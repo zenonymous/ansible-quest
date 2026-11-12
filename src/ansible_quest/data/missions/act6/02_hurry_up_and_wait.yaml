@@ -28,6 +28,15 @@ setup:
   - host: lb01
     cmd: *backup_script
 
+art: |2
+        «bright_black».-------------.«/»
+         «bright_blue»\«/»  «bright_yellow»~~~~~~~~«/» «bright_blue»/«/»
+          «bright_blue»\«/»  «bright_yellow»~~~~~~«/» «bright_blue»/«/»
+           «bright_blue»\«/»  «bright_yellow»~~~~«/» «bright_blue»/«/»
+           «bright_blue»/«/»       «bright_blue»\«/»
+          «bright_blue»/«/»  «bright_yellow»~~~~~~«/» «bright_blue»\«/»
+         «bright_blue»/«/»  «bright_yellow»~~~~~~~~«/» «bright_blue»\«/»
+        «bright_black»'-------------'«/»
 briefing: |
   > **#ops-fires** — 10:30
   >

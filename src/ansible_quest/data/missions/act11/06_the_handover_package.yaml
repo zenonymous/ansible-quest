@@ -5,6 +5,15 @@ title: "The Handover Package"
 concept: "Capstone: build, install into a clean room, and configure the fleet using only the artifact — role, filter and lookup, with the source tree off the path"
 hosts: [web01, cache01, db02]
 
+art: |2
+             «bright_red».-.«/»     «bright_red».-.«/»
+            «bright_red»(«/»   «bright_red»\«/» «bright_red»/«/»   «bright_red»)«/»
+             «bright_red»'-.«/» «bright_red»|«/» «bright_red».-'«/»
+        «blue».-------«/»«bright_red»-«/»«blue»|--------.«/»
+       «blue»/«/»         «blue»|«/»         «blue»\«/»
+      «blue»+----------«/»«bright_red»+«/»«blue»----------+«/»
+      «blue»|«/»          «bright_red»|«/»          «blue»|«/»
+      «blue»'----------«/»«bright_red»'«/»«blue»----------'«/»
 briefing: |
   > **#ops-fires** — friday, 15:30
   >

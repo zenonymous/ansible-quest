@@ -54,6 +54,14 @@ workspace_files:
     - name: Handover record
       ansible.builtin.import_playbook: handover.yml
 
+art: |2
+       «bright_black»\«/»                         «bright_black»/«/»
+        «bright_black»\«/»          «bright_red»|«/»            «bright_black»/«/»
+         «bright_black»\«/»         «bright_red»|«/»           «bright_black»/«/»
+          «bright_black»\«/»        «bright_red»|«/»          «bright_black»/«/»
+           «bright_black»\«/»       «bright_red»|«/»         «bright_black»/«/»
+            «bright_black»'-.«/»    «bright_red»|«/»     «bright_black».-'«/»
+                «bright_green»>«/»  «bright_green»*«/»  «bright_green»<«/»
 briefing: |
   > **#ops-fires** — friday, 14:00
   >

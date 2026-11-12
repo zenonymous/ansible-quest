@@ -5,6 +5,15 @@ title: "Know Thyself"
 concept: "Custom facts (facts.d), ansible_local, and fact caching"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+          «bright_black».-------------.«/»
+         «bright_black»/«/»               «bright_black»\«/»
+        «bright_black»|«/»  «bright_cyan».-----------.«/»  «bright_black»|«/»
+        «bright_black»|«/»  «bright_cyan»|«/»     «bright_white»?«/»     «bright_cyan»|«/»  «bright_black»|«/»
+        «bright_black»|«/»  «bright_cyan»'-----------'«/»  «bright_black»|«/»
+         «bright_black»\«/»               «bright_black»/«/»
+          «bright_black»'------+------'«/»
+                 «bright_black»|«/»
 briefing: |
   > **#ops-fires** — 09:21
   >

@@ -5,6 +5,13 @@ title: "With Great Power"
 concept: "Privilege escalation: become, become_user, when to escalate"
 hosts: [web01, db01, legacy-mail]
 
+art: |2
+         «bright_yellow».«/»   «bright_yellow».«/»   «bright_yellow».«/»
+        «bright_yellow»/|\«/» «bright_yellow»/|\«/» «bright_yellow»/|\«/»
+       «bright_yellow»/«/» «bright_yellow»|«/» «bright_yellow»V«/» «bright_yellow»|«/» «bright_yellow»V«/» «bright_yellow»|«/» «bright_yellow»\«/»
+      «bright_yellow»/__|___|___|__\«/»
+      «yellow»|«/»  «bright_red»o«/»   «bright_red»o«/»   «bright_red»o«/»  «yellow»|«/»
+      «yellow»'-------------'«/»
 briefing: |
   > **#ops-fires** — 15:22
   >

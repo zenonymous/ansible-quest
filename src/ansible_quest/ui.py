@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from rich.console import Console, Group
+import re
+
+from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
@@ -38,6 +40,27 @@ def act_color(act: int) -> str:
     return ACT_COLORS.get(act, "white")
 
 
+# A mission's `art:` is ascii, so it cannot be rich markup: art is full of
+# backslashes and square brackets, which the markup parser eats. Missions use
+# «style» ... «/» instead, and we build the spans by hand — nothing in the art
+# itself is ever re-parsed.
+_ART_TAG = re.compile(r"«(/|[a-z_0-9 ]+)»")
+
+
+def render_art(art: str) -> Text:
+    out, stack, pos = Text(), [], 0
+    for m in _ART_TAG.finditer(art):
+        out.append(art[pos:m.start()], style=stack[-1] if stack else None)
+        if m.group(1) == "/":
+            if stack:
+                stack.pop()
+        else:
+            stack.append(m.group(1))
+        pos = m.end()
+    out.append(art[pos:], style=stack[-1] if stack else None)
+    return out
+
+
 def banner() -> None:
     console.print()
     console.print(Panel.fit(
@@ -64,8 +87,11 @@ def briefing(mission: Mission, objectives_only: bool = False) -> None:
     console.print(Rule(f"[bold {color}]{ACT_NAMES[mission.act]}[/]", style=color))
     title = f"MISSION {mission.label} — {mission.title}"
     if not objectives_only:
-        console.print(Panel(Markdown(mission.briefing),
-                            title=f"[bold]{title}[/]", border_style=color, padding=(1, 2)))
+        brief: RenderableType = Markdown(mission.briefing)
+        if mission.art:
+            brief = Group(render_art(mission.art.strip("\n")), Text(""), brief)
+        console.print(Panel(brief, title=f"[bold]{title}[/]",
+                            border_style=color, padding=(1, 2)))
         console.print(Panel(Markdown(mission.explainer),
                             title="[bold]📚 New on the syllabus[/]",
                             subtitle=f"[dim]{mission.concept}[/]",

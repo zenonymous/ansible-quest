@@ -27,6 +27,14 @@ setup:
   - host: web02
     cmd: "touch /opt/nimbus/.quarantine"
 
+art: |2
+               «bright_red»o«/»
+              «bright_red»/|\«/»
+              «bright_red»/«/» «bright_red»\«/»
+        «bright_blue».---------------.«/»
+        «bright_blue»|«/»«bright_cyan»\/\/\/\/\/\/\/\«/»«bright_blue»|«/»
+        «bright_blue»|«/»«bright_cyan»/\/\/\/\/\/\/\/«/»«bright_blue»|«/»
+        «bright_blue»'---------------'«/»
 briefing: |
   > **#ops-fires** — monday, 09:00 sharp
   >

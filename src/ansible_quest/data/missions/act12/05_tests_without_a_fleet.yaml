@@ -5,6 +5,13 @@ title: "Tests That Don't Need a Fleet"
 concept: "ansible-test units: pytest against your plugins, importing through ansible_collections, and catching in milliseconds what a fleet test would never see"
 hosts: [web01]
 
+art: |2
+             «bright_black»|«/»     «bright_black»|«/»
+             «bright_black»|«/»     «bright_black»|«/»
+            «bright_yellow»/«/»       «bright_yellow»\«/»
+           «bright_yellow»/«/»  «bright_green»o«/»   «bright_green»o«/»  «bright_yellow»\«/»
+          «bright_yellow»|«/»  «bright_green»~~~~~~~«/»  «bright_yellow»|«/»
+          «bright_yellow»'.._______..'«/»
 briefing: |
   > **#ops-fires** — 11:05
   >

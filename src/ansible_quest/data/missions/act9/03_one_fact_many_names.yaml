@@ -28,6 +28,14 @@ setup:
       chmod 644 /etc/silverpine/agent.conf
   # db02 never had the agent installed. The playbook must cope, not crash.
 
+art: |2
+      «red»\«/»    «bright_yellow»o«/»   «bright_yellow»O«/»   «bright_yellow».«/»   «bright_yellow»o«/»   «bright_yellow»O«/»   «bright_yellow».«/»    «red»/«/»
+       «red»\«/»     «bright_yellow».«/»   «bright_yellow»o«/»   «bright_yellow»O«/»   «bright_yellow».«/»   «bright_yellow»o«/»     «red»/«/»
+        «red»\«/»      «bright_yellow»o«/»   «bright_yellow».«/»   «bright_yellow»O«/»   «bright_yellow».«/»      «red»/«/»
+         «bright_black»\______«/»        «bright_black»_________/«/»
+                «bright_black»|«/»      «bright_black»|«/»
+              «bright_green».-'------'-.«/»
+              «bright_green»|«/» «bright_white»=========«/» «bright_green»|«/»
 briefing: |
   > **#ops-fires** — 09:20
   >

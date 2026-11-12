@@ -11,6 +11,15 @@ setup:
   - host: db01
     cmd: "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && systemctl restart ssh"
 
+art: |2
+          «bright_black».-----.«/»
+         «bright_black»/«/»       «bright_black»\«/»
+        «bright_black»|«/»  «bright_black».---.«/»  «bright_black»|«/»
+        «bright_black»|__|«/»   «bright_black»|__|«/»
+       «yellow»|«/»           «yellow»|«/»
+       «yellow»|«/»    «yellow»(«/»«bright_white»o«/»«yellow»)«/»    «yellow»|«/»
+       «yellow»|«/»     «yellow»|«/»     «yellow»|«/»
+       «yellow»'-----------'«/»
 briefing: |
   > **#ops-fires** — 16:47
   >

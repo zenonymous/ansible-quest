@@ -43,6 +43,7 @@ and molecule installed. `QUEST_HOME` defaults to `~/.ansible-quest`.
 The engine never changes to add a mission. Each file carries the story
 (`briefing`/`explainer`/`debrief`), `objectives`, exactly 3 `hints`, the
 `setup` (docker-exec commands to stage the scenario), `checks` (see below), a
+decorative `art` header, a
 human `solution`, and an **`autoplay`** block (`files:` + `commands:`) that is
 the executable reference solution `tests/autoplay.py` runs. `missions.py`
 loads and schema-validates all of these; `CHECK_TYPES` there is the source of

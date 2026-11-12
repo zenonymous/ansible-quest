@@ -5,6 +5,12 @@ title: "Look Before You Leap"
 concept: "Check mode (--check, --diff) and tags — running slices, previewing changes"
 hosts: [web01, db01]
 
+art: |2
+          «bright_cyan».«/»   «bright_cyan»\«/»   «bright_cyan»|«/»   «bright_cyan»/«/»   «bright_cyan».«/»
+           «bright_cyan»\«/»   «bright_cyan»\«/»  «bright_cyan»|«/»  «bright_cyan»/«/»   «bright_cyan»/«/»
+        «white»-----«/» «white»---«/» «bright_white»*«/» «white»---«/» «white»-----«/»
+           «bright_cyan»/«/»   «bright_cyan»/«/»  «bright_cyan»|«/»  «bright_cyan»\«/»   «bright_cyan»\«/»
+          «bright_cyan».«/»   «bright_cyan»/«/»   «bright_cyan»|«/»   «bright_cyan»\«/»   «bright_cyan».«/»
 briefing: |
   > **#ops-fires** — 17:58 (friday. of course it's friday.)
   >

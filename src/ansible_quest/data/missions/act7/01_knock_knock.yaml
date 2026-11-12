@@ -24,6 +24,14 @@ setup:
   - host: lb01
     cmd: *gerald_sshd
 
+art: |2
+        «bright_white».«/»«bright_black»---------------«/»«bright_white».«/»
+        «bright_black»|«/»               «bright_black»|«/»
+        «bright_black»|«/»       «bright_yellow»o«/»       «bright_black»|«/»
+        «bright_black»|«/»               «bright_black»|«/»
+        «bright_black»|«/»            «bright_white».«/»  «bright_black»|«/»
+        «bright_black»|«/»               «bright_black»|«/»
+        «bright_black»'---------------'«/»
 briefing: |
   > **#ops-fires** — monday, 08:31
   >

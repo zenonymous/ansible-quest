@@ -5,6 +5,14 @@ title: "Before It Leaves the Building"
 concept: "Writing an action plugin: controller-side validation, delegating to a module with _execute_module, and the companion module that documents it"
 hosts: [web01, cache01, db02]
 
+art: |2
+       «bright_black»||«/»
+       «bright_black»||«/»«bright_red»==========================«/»
+       «bright_black»||«/»
+       «bright_black»||«/»
+      «bright_black».--.«/»
+      «bright_black»|«/»  «bright_black»|«/»
+      «bright_black»'--'«/»
 briefing: |
   > **#ops-fires** — 09:05
   >

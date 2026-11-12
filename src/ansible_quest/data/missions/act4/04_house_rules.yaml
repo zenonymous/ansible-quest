@@ -5,6 +5,14 @@ title: "House Rules"
 concept: "ansible.cfg in depth; project layout as an interface; ansible-config"
 hosts: [web01, web02, db01]
 
+art: |2
+              «bright_red»/\«/»
+             «bright_red»/«/»  «bright_red»\«/»
+            «bright_red»/«/»«bright_black»____«/»«bright_red»\«/»
+           «white»|«/»  «bright_black»__«/»  «white»|«/»
+           «white»|«/» «white»|«/»  «white»|«/» «white»|«/»
+           «white»|«/»«bright_black»_«/»«white»|«/»«bright_black»__«/»«white»|«/»«bright_black»_«/»«white»|«/»
+          «bright_black»==========«/»
 briefing: |
   > **#ops-fires** — 15:55
   >

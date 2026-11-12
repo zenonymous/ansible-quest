@@ -5,6 +5,12 @@ title: "Graduation Day"
 concept: "Capstone: roles + vault + templates + handlers + delegation + serial, end to end"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+         «bright_black»_________________«/»
+         «bright_blue»\«/»               «bright_blue»/«/»
+          «bright_blue»\_____________/«/»
+            «bright_blue»|«/»         «bright_blue»|«/»  «bright_blue»\«/»
+            «bright_blue»|_________|«/»   «bright_yellow»o«/»
 briefing: |
   > **#conference-room** — friday, 09:00. everyone's here. even the plant.
   >

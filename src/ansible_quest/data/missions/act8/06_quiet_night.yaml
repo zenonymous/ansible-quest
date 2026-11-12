@@ -66,6 +66,13 @@ setup:
       systemctl stop nimbus-agent
       rm -f /opt/nimbus/bin/nimbus-agent /var/lib/nimbus/heartbeat
 
+art: |2
+       «bright_yellow»*«/»        «bright_cyan».«/»            «bright_yellow»*«/»        «bright_cyan».«/»
+                    «bright_white»z«/»
+          «bright_yellow»*«/»      «bright_white»z«/»         «bright_yellow»*«/»        «bright_cyan».«/»
+         «bright_cyan».-.«/»  «bright_white»z«/»  «bright_cyan».-.«/»        «bright_cyan».-------.«/»
+        «bright_cyan»/«/»   «bright_cyan»\«/»   «bright_cyan»/«/»   «bright_cyan»\«/»      «bright_cyan»/«/»         «bright_cyan»\«/»
+       «bright_black»'-----'«/» «bright_black»'-----'«/»    «bright_black»'-----------'«/»
 briefing: |
   > **#ops-fires** — friday, 17:30
   >

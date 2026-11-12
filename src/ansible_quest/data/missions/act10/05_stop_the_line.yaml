@@ -54,6 +54,14 @@ workspace_files:
             content: |
               migration=complete
 
+art: |2
+          «bright_red».---------------.«/»
+        «bright_red».'«/»                 «bright_red»'.«/»
+       «bright_red»|«/»    «bright_red».-----------.«/»    «bright_red»|«/»
+       «bright_red»|«/»   «bright_red»(«/»   «bright_red»(«/» «bright_white»o«/» «bright_red»)«/»     «bright_red»)«/»   «bright_red»|«/»
+       «bright_red»|«/»    «bright_red»'-----------'«/»    «bright_red»|«/»
+        «bright_red»'.«/»                 «bright_red».'«/»
+          «bright_red»'---------------'«/»
 briefing: |
   > **#ops-fires** — 16:40
   >

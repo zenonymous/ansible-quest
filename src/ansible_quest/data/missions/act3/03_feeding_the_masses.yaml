@@ -5,6 +5,14 @@ title: "Feeding the Masses"
 concept: "Loops: loop over lists and dicts, loop variables, loops as data"
 hosts: [web01, web02, db01]
 
+art: |2
+            «bright_green»~«/»   «bright_green»~«/»   «bright_green»~«/»
+         «yellow».-------------.«/»
+        «yellow»(«/»  «bright_green»~~~~~~~~~~~«/»  «yellow»)«/»
+         «yellow»\_____________/«/»
+        «bright_black»___|_________|___«/»
+       «bright_black»|_________________|«/»
+        «bright_white»(_)«/»   «bright_white»(_)«/»   «bright_white»(_)«/»
 briefing: |
   > **#ops-fires** — 11:58
   >

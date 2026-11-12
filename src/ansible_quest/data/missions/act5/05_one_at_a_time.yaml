@@ -5,6 +5,14 @@ title: "One at a Time"
 concept: "serial — rolling updates; pre_tasks/post_tasks; health gates"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+          «bright_black».---------.«/»
+          «bright_black»|«/»  «bright_red»(«/» «bright_red»o«/» «bright_red»)«/»  «bright_black»|«/»
+          «bright_black»|«/»  «bright_black»(«/»   «bright_black»)«/»  «bright_black»|«/»
+          «bright_black»|«/»  «bright_black»(«/»   «bright_black»)«/»  «bright_black»|«/»
+          «bright_black»'----+----'«/»
+               «bright_black»|«/»
+             «bright_black»__|__«/»
 briefing: |
   > **#ops-fires** — 15:20
   >

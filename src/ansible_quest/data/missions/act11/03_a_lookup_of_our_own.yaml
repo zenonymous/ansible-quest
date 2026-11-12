@@ -5,6 +5,13 @@ title: "A Lookup of Our Own"
 concept: "Writing a lookup plugin: LookupBase.run, terms, resolving files the Ansible way, and packaging a data source as part of the language"
 hosts: [web01, cache01, db02]
 
+art: |2
+        «bright_black».---------------------.«/»
+        «blue»|«/» «bright_black».-----------------.«/» «blue»|«/»
+        «blue»|«/» «blue»|«/»  «white»||«/»  «white»||«/»  «white»||«/»  «white»||«/» «blue»|«/» «blue»|«/»
+        «blue»|«/» «blue»|«/»  «white»||«/»  «white»||«/»  «white»||«/»  «white»||«/» «blue»|«/» «blue»|«/»
+        «blue»|«/» «bright_black»'--------o--------'«/» «blue»|«/»
+        «bright_black»'---------------------'«/»
 briefing: |
   > **#ops-fires** — 14:25
   >

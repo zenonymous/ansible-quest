@@ -13,6 +13,14 @@ setup:
   - host: db01
     cmd: "mkdir -p /opt/nimbus/app && echo '1.3.9-hotfix' > /opt/nimbus/app/VERSION"
 
+art: |2
+         «white».-------------.«/»
+         «white»|«/»  «bright_black»o«/»   «bright_black»o«/»   «bright_black»o«/»  «white»|«/»
+         «white»|-------------|«/»
+         «white»|«/»  «bright_black»~~~~~~~~~«/»  «white»|«/»
+         «white»|«/»  «bright_black»~~~~~«/»      «white»|«/»
+         «white»|«/»  «bright_black»~~~~~~~«/»    «white»|«/»
+         «white»'-v-v-v-v-v-v-'«/»
 briefing: |
   > **#ops-fires** — 17:12
   >

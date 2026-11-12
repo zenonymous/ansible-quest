@@ -20,6 +20,12 @@ workspace_files:
           apt: name=cron state=latest
         - shell: service cron start || true
 
+art: |2
+        «bright_black»\/\/\/\/\/\/\/\/\/\«/»
+       «bright_red»>«/»                   «bright_red»<«/»
+        «bright_black»/\/\/\/\/\/\/\/\/\/«/»
+          «bright_black»\«/»               «bright_black»/«/»
+           «bright_black»'-------------'«/»
 briefing: |
   > **#ops-fires** — 13:15
   >

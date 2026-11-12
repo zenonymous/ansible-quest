@@ -5,6 +5,14 @@ title: "The Receipt"
 concept: "Writing a callback plugin: CallbackBase, the v2_ event hooks, CALLBACK_NEEDS_ENABLED, and options fed from ini or the environment"
 hosts: [web01, cache01]
 
+art: |2
+        «bright_black».-----------------«/»«white».«/»
+        «bright_black»|«/»  «bright_yellow».-----------.«/»  «white»|«/»
+        «bright_black»'--«/»«bright_yellow»|«/»           «bright_yellow»|«/»«bright_black»--«/»«white»'«/»
+           «white»|«/»  «bright_black»~~~~~~~«/»  «white»|«/»
+           «white»|«/»  «bright_black»~~~~~«/»    «white»|«/»
+           «white»|«/»  «bright_black»~~~~~~~«/»  «white»|«/»
+           «white»'-v-v-v-v-v-'«/»
 briefing: |
   > **#ops-fires** — 13:15
   >

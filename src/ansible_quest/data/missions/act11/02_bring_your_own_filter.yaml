@@ -5,6 +5,14 @@ title: "Bring Your Own Filter"
 concept: "Writing a filter plugin: FilterModule, the documentation block ansible-doc reads, and raising AnsibleFilterError on bad input"
 hosts: [cache01, db02]
 
+art: |2
+        «white».«/»«blue»---------------------«/»«white».«/»
+         «blue»\«/»  «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/»  «blue»/«/»
+          «blue»\«/»  «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/»  «blue»/«/»
+           «blue»\«/»  «white».«/» «white».«/» «white».«/» «white».«/» «white».«/» «white».«/»  «blue»/«/»
+            «blue»'-------------'«/»
+                «bright_black»|«/»     «bright_black»|«/»
+                «bright_cyan»v«/»     «bright_cyan»v«/»
 briefing: |
   > **#ops-fires** — 11:40
   >

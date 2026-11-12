@@ -18,6 +18,14 @@ workspace_files:
       ]
     }
 
+art: |2
+       «white».«/»«bright_black»-----------------«/»«white».«/»
+       «bright_black»|«/» «white».«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «bright_black»|«/»
+       «bright_black»|---+---+---+---|«/» «bright_black»|«/»
+       «bright_black»|«/» «white».«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «bright_red»?«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «bright_black»|«/»
+       «bright_black»|---+---+---+---|«/» «bright_black»/«/»
+       «bright_black»|«/» «white».«/» «bright_black»|«/» «bright_red»?«/» «bright_black»|«/» «white».«/» «bright_black»|«/» «white».«/» «bright_black»|/«/»
+       «bright_black»'-----------------'«/»
 briefing: |
   > **#ops-fires** — 10:05
   >

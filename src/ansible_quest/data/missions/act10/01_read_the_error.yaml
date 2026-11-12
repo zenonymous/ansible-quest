@@ -39,6 +39,15 @@ workspace_files:
               family={{ box.family }}
               kernel={{ box.kernel }}
 
+art: |2
+              «bright_black»_________«/»
+            «bright_red».'«/»         «bright_red»'.«/»
+           «bright_red»/«/»  «white»~~~~~~~~~«/»  «bright_red»\«/»
+          «bright_red»|«/»  «white»~~~~~~~~~~~«/»  «bright_red»|«/»
+           «bright_red»\«/»  «white»~~~~~~~~~«/»  «bright_red»/«/»
+            «bright_red»'.«/»«bright_black»_________«/»«bright_red».'«/»
+                 «bright_black»\\«/»
+                  «bright_black»\\«/»
 briefing: |
   > **#ops-fires** — 09:30
   >

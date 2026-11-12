@@ -31,6 +31,14 @@ setup:
   - host: lb01
     cmd: *gerald_cron
 
+art: |2
+      «bright_yellow»*«/»      «bright_black».-----------.«/»      «bright_yellow»*«/»
+           «bright_black».'«/»     «white»12«/»      «bright_black»'.«/»
+          «bright_black»|«/»        «white»|«/»        «bright_black»|«/»   «bright_yellow»*«/»
+          «bright_black»|«/»    «white»9«/» «white»--«/»«bright_yellow»*«/»«white»--«/» «white»3«/»    «bright_black»|«/»
+          «bright_black»|«/»        «white»|«/»        «bright_black»|«/»
+      «bright_yellow»*«/»    «bright_black»'.«/»      «white»6«/»      «bright_black».'«/»
+             «bright_black»'-----------'«/»      «bright_yellow»*«/»
 briefing: |
   > **#ops-fires** — 08:58
   >

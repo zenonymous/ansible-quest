@@ -5,6 +5,15 @@ title: "The Fleet Finds Itself"
 concept: "Dynamic inventory: a script that asks the infrastructure what exists"
 hosts: [web01, web02, web03, db01, lb01]
 
+art: |2
+           «bright_black».-----------.«/»
+         «bright_black».'«/»      «bright_green»|«/»      «bright_black»'.«/»
+        «bright_black»/«/»        «bright_green»|«/»       «bright_black»\«/»
+       «bright_black»|«/»         «bright_green»|«/»        «bright_black»|«/»
+       «bright_black»|«/»         «bright_green»|«/»        «bright_black»|«/»
+        «bright_black»\«/»        «bright_green»|«/»       «bright_black»/«/»
+         «bright_black»'.«/»      «bright_green»|«/»     «bright_black».'«/»
+           «bright_black»'-----«/»«bright_green»*«/»«bright_black»-----'«/»
 briefing: |
   > **#ops-fires** — 09:03
   >

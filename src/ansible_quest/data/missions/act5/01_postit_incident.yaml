@@ -5,6 +5,14 @@ title: "The Post-It Note Incident"
 concept: "Ansible Vault: encrypted variable files, vault_password_file, secrets hygiene"
 hosts: [web01, web02, db01]
 
+art: |2
+        «bright_black».-----------------.«/»
+        «bright_black»|«/»  «white».-----------.«/»  «bright_black»|«/»
+        «bright_black»|«/»  «white»|«/»    «white».---.«/»   «bright_black»|«/»  «bright_black»|«/»
+        «bright_black»|«/»  «white»|«/»   «white»(«/»  «white»+«/»  «white»)«/»  «bright_black»|«/»  «bright_black»|«/»
+        «bright_black»|«/»  «white»|«/»    «white»'---'«/»   «bright_black»|«/»  «bright_black»|«/»
+        «bright_black»|«/»  «white»'-----------'«/»  «bright_black»|«/»
+        «bright_black»'-----------------'«/»
 briefing: |
   > **#ops-fires** — monday, 08:47
   >

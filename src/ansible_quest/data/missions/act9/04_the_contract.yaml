@@ -40,6 +40,14 @@ workspace_files:
 
     -- dave (left 2024)
 
+art: |2
+       «white»,----------------------.«/»
+       «white»|«/»   «bright_black»~~~~~~~~~~~~~~~~~~«/» «white»|«/»
+       «white»|«/»   «bright_black»~~~~~~~~~~~~«/»       «white»|«/»
+       «white»|«/»   «bright_black»~~~~~~~~~~~~~~~~«/»   «white»|«/»
+       «white»'--------------.-------'«/»
+                    «bright_red»(«/» «bright_red»*«/» «bright_red»)«/»
+                     «bright_red»'-'«/»
 briefing: |
   > **#ops-fires** — 11:15
   >

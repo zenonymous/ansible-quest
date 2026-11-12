@@ -19,6 +19,14 @@ workspace_files:
        once, website was down all weekend, do not tell priya)
     7. update this file if anything changed (nobody ever has)
 
+art: |2
+       «green».-----------------.«/»
+       «green»|«/»  «bright_white»O«/»    «bright_red»X«/»     «bright_white»O«/»   «green»|«/»
+       «green»|«/»    «bright_black»\«/»  «green»|«/»  «bright_black»/«/»      «green»|«/»
+       «green»|«/»  «bright_red»X«/»«green»---«/»«bright_black».«/»«bright_white»O«/»«bright_black».«/»«green»---«/»«bright_red»X«/»    «green»|«/»
+       «green»|«/»    «bright_black»/«/»  «green»|«/»  «bright_black»\«/»      «green»|«/»
+       «green»|«/»  «bright_white»O«/»    «bright_red»X«/»     «bright_white»O«/»   «green»|«/»
+       «green»'-----------------'«/»
 briefing: |
   > **#ops-fires** — 09:31
   >

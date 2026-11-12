@@ -5,6 +5,14 @@ title: "Version It"
 concept: "Distribution: semantic versioning in galaxy.yml, building a tarball, installing it somewhere clean, and pinning it in requirements.yml"
 hosts: [web01]
 
+art: |2
+         «bright_black».---------------.«/»
+        «bright_black»/«/»               «bright_black»/|«/»
+       «blue»+---------------+«/» «blue»|«/»
+       «blue»|«/»               «blue»|«/» «blue»|«/»    «bright_yellow».--«/»«blue».«/»
+       «blue»|«/»               «blue»|«/» «blue»+-«/»«bright_yellow»--(«/»    «blue»)«/»
+       «blue»|«/»               «blue»|/«/»     «bright_yellow»'--'«/»
+       «blue»'---------------'«/»
 briefing: |
   > **#ops-fires** — 09:50
   >

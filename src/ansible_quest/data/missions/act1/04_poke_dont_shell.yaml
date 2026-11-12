@@ -5,6 +5,14 @@ title: "Poke, Don't Shell"
 concept: "Ad-hoc commands; modules vs raw shell; ansible-doc; the setup module (facts)"
 hosts: [web01, db01, legacy-mail]
 
+art: |2
+             «bright_black»______«/»
+            «bright_black»/«/»      «bright_black»\«/»
+       «yellow»_____/______\_____«/»
+       «yellow»|«/»   «bright_white»o«/»        «bright_white»o«/»   «yellow»|«/»
+       «yellow»|________________|«/»
+       «yellow»|«/»  «yellow»|«/»    «yellow»|«/»    «yellow»|«/»   «yellow»|«/»
+       «yellow»|__|____|____|___|«/»
 briefing: |
   > **#ops-fires** — 13:05
   >
