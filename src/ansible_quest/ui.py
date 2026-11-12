@@ -105,18 +105,25 @@ def briefing(mission: Mission, objectives_only: bool = False) -> None:
                   "quest brief — reread   quest reset — clean fleet[/]\n")
 
 
-def check_results(mission: Mission, results: list[CheckResult]) -> bool:
+def check_header(mission: Mission) -> None:
     console.print()
     console.print(Rule(f"[bold]quest check — mission {mission.label}[/]", style="dim"))
+
+
+def check_result(r: CheckResult) -> None:
+    """One verdict, printed as it lands — a playbook check can take minutes,
+    and a silent spinner for the whole audit looks like a hang."""
+    if r.passed:
+        console.print(f"  [bold green]✓[/] {escape(r.desc)}")
+    else:
+        console.print(f"  [bold red]✗[/] {escape(r.desc)}")
+        console.print(f"    [red]{escape(r.fail_msg)}[/]")
+        if r.detail:
+            console.print(f"    [dim]observed: {escape(r.detail)}[/]")
+
+
+def check_summary(results: list[CheckResult]) -> bool:
     passed = sum(1 for r in results if r.passed)
-    for r in results:
-        if r.passed:
-            console.print(f"  [bold green]✓[/] {escape(r.desc)}")
-        else:
-            console.print(f"  [bold red]✗[/] {escape(r.desc)}")
-            console.print(f"    [red]{escape(r.fail_msg)}[/]")
-            if r.detail:
-                console.print(f"    [dim]observed: {escape(r.detail)}[/]")
     console.print()
     all_ok = passed == len(results)
     style = "bold green" if all_ok else "bold red"

@@ -90,6 +90,10 @@ def compose_spec(hosts: list[str]) -> dict:
                 "quest.managed": "true",
                 "quest.host": host,
                 "quest.groups": ",".join(info["groups"]),
+                # whose fleet this is: container names and ports are global, so
+                # this is the only way to tell a learner's live fleet from one
+                # an autoplay run (different QUEST_HOME) left behind
+                "quest.home": str(config.quest_home()),
             },
         }
     return {
@@ -152,9 +156,11 @@ def down() -> None:
         _run(["docker", "rm", "-f", *stale], timeout=120, check=False)
 
 
-def running_hosts() -> set[str]:
+def running_hosts(home: Path | None = None) -> set[str]:
+    """Hosts with a running container; with `home`, only that QUEST_HOME's."""
+    owner = ["--filter", f"label=quest.home={home}"] if home else []
     proc = _run(
-        ["docker", "ps", "--filter", "label=quest.managed=true",
+        ["docker", "ps", "--filter", "label=quest.managed=true", *owner,
          "--format", "{{.Label \"quest.host\"}}\t{{.State}}"],
         timeout=30, check=False,
     )

@@ -50,7 +50,7 @@ explainer: |
     ansible.builtin.user:
       name: "{{ item.name }}"
       groups: "{{ item.team }}"
-      append: yes
+      append: true
     loop:
       - {name: alice, team: backend}
       - {name: bob, team: data}
@@ -132,7 +132,7 @@ checks:
     type: playbook_idempotent
     playbook: "act3/team.yml"
     inventory: "inventory.yml"
-    fail: "dana: not changed=0 on re-run. Per-item idempotence: usually a user task missing append: yes, re-shuffling someone's groups every run."
+    fail: "dana: not changed=0 on re-run. Per-item idempotence: usually a user task missing append: true, re-shuffling someone's groups every run."
 
 solution: |
   Added to `group_vars/all.yml`:
@@ -162,14 +162,14 @@ solution: |
           name: "{{ item.name }}"
           shell: /bin/bash
           groups: "{{ item.team }}"
-          append: yes
+          append: true
         loop: "{{ nimbus_users }}"
 
       - name: Team tools (apt is list-aware — no loop)
         ansible.builtin.apt:
           name: "{{ nimbus_packages }}"
           state: present
-          update_cache: yes
+          update_cache: true
   ```
 
   **Commentary.** Note the deliberate asymmetry: `user` loops (the module
@@ -217,13 +217,13 @@ autoplay:
               name: "{{ item.name }}"
               shell: /bin/bash
               groups: "{{ item.team }}"
-              append: yes
+              append: true
             loop: "{{ nimbus_users }}"
 
           - name: Team tools (apt is list-aware — no loop)
             ansible.builtin.apt:
               name: "{{ nimbus_packages }}"
               state: present
-              update_cache: yes
+              update_cache: true
   commands:
     - "ansible-playbook -i inventory.yml act3/team.yml"

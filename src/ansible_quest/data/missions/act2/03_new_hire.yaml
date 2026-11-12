@@ -54,7 +54,7 @@ explainer: |
       name: marcus
       shell: /bin/bash
       groups: devs          # supplementary groups
-      append: yes           # ADD to groups, don't replace the list
+      append: true           # ADD to groups, don't replace the list
   ```
 
   Companion modules for the full picture:
@@ -129,7 +129,7 @@ checks:
     hosts: [web01, db01]
     user: marcus
     group: devs
-    fail: "dana: marcus isn't in devs. Remember groups: + append: yes on the user module — and the group must exist first."
+    fail: "dana: marcus isn't in devs. Remember groups: + append: true on the user module — and the group must exist first."
   - id: key-perms
     desc: "authorized_keys installed, 0600, owned by marcus"
     type: file_stat
@@ -164,7 +164,7 @@ checks:
     type: playbook_idempotent
     playbook: "act2/onboard.yml"
     inventory: "inventory.yml"
-    fail: "dana: second run isn't clean. Classic culprit: a user task without append: yes, or a file task fighting the user module over ownership. Read which task changed."
+    fail: "dana: second run isn't clean. Classic culprit: a user task without append: true, or a file task fighting the user module over ownership. Read which task changed."
 
 solution: |
   `~/nimbus/act2/onboard.yml`:
@@ -184,7 +184,7 @@ solution: |
           name: marcus
           shell: /bin/bash
           groups: devs
-          append: yes
+          append: true
 
       - name: His .ssh directory
         ansible.builtin.file:
@@ -244,7 +244,7 @@ autoplay:
               name: marcus
               shell: /bin/bash
               groups: devs
-              append: yes
+              append: true
 
           - name: His .ssh directory
             ansible.builtin.file:

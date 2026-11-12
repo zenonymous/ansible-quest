@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Full end-to-end verification on a Docker-capable machine (Debian 13 host or LXC).
 #   tests/e2e.sh              # fresh setup + unit tests + autoplay acts 1-2
-#   tests/e2e.sh all          # ... + autoplay ALL missions (~15 min)
+#   tests/e2e.sh all          # ... + autoplay ALL missions (~30 min)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ACTS="${1:-1,2}"

@@ -165,12 +165,13 @@ solution: |
             cpus: {{ ansible_facts['processor_vcpus'] }}
             audited: yes
           dest: /opt/nimbus/specsheet.txt
+          mode: "0644"
 
       - name: DB tooling on db boxes only
         ansible.builtin.apt:
           name: postgresql-client
           state: present
-          update_cache: yes
+          update_cache: true
         when: "'db' in group_names"
   ```
 
@@ -215,12 +216,13 @@ autoplay:
                 cpus: {{ ansible_facts['processor_vcpus'] }}
                 audited: yes
               dest: /opt/nimbus/specsheet.txt
+              mode: "0644"
 
           - name: DB tooling on db boxes only
             ansible.builtin.apt:
               name: postgresql-client
               state: present
-              update_cache: yes
+              update_cache: true
             when: "'db' in group_names"
   commands:
     - "ansible-playbook -i inventory.yml act3/specsheet.yml"

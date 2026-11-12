@@ -67,6 +67,7 @@ explainer: |
     ansible.builtin.copy:
       content: "# nimbus backends — maintained by ansible, per-host delegation\n"
       dest: /etc/nimbus/backends.list
+      mode: "0644"
     delegate_to: lb01
     run_once: true
   ```
@@ -91,6 +92,7 @@ hints:
       ansible.builtin.copy:
         content: "# nimbus backends — do not edit by hand\n"
         dest: /etc/nimbus/backends.list
+        mode: "0644"
         force: false          # only write if the file doesn't exist
       delegate_to: lb01
       run_once: true
@@ -154,6 +156,7 @@ solution: |
         ansible.builtin.copy:
           content: "# nimbus backends — do not edit by hand\n"
           dest: /etc/nimbus/backends.list
+          mode: "0644"
           force: false
         delegate_to: lb01
         run_once: true
@@ -206,6 +209,7 @@ autoplay:
             ansible.builtin.copy:
               content: "# nimbus backends — do not edit by hand\n"
               dest: /etc/nimbus/backends.list
+              mode: "0644"
               force: false
             delegate_to: lb01
             run_once: true

@@ -67,10 +67,26 @@ def _load_missions() -> list[Mission]:
         sys.exit(2)
 
 
+def _load_state() -> State:
+    try:
+        return State.load()
+    except (ValueError, OSError) as e:
+        ui.error(f"cannot read progress from {config.state_file()}: {e}\n"
+                 "  Fix or remove that file (removing it restarts the campaign; "
+                 "your workspace is untouched).")
+        sys.exit(2)
+
+
 def _current(state: State, missions: list[Mission]) -> Mission | None:
     if state.current is None:
         return None
-    return missions_mod.by_id(missions, state.current)
+    try:
+        return missions_mod.by_id(missions, state.current)
+    except MissionError:
+        ui.error(f"your progress points at mission {state.current!r}, which no longer "
+                 f"exists. Edit \"current\" in {config.state_file()} to a valid id, "
+                 "such as act1-02.")
+        sys.exit(2)
 
 
 def _require_started(state: State) -> None:
@@ -104,13 +120,20 @@ def _ensure_env(mission: Mission, state: State) -> None:
             f"some fleet containers are gone (running: {sorted(running) or 'none'}, "
             f"needed: {mission.hosts}). Run `quest reset` to rebuild this mission's fleet.")
         sys.exit(1)
+    if state.env_mission == mission.id and mission.hosts:
+        # Nothing is running at all — typically the machine was rebooted. The
+        # rebuild is the right move, but say so: anything already done on the
+        # old containers is gone, and a silent wipe looks like a broken check.
+        ui.info("[yellow]This mission's fleet is no longer running (reboot?). "
+                "Rebuilding it from scratch — changes you had already made on "
+                "those servers are gone; your workspace is untouched.[/]")
     _provision(mission, state)
 
 
 # ------------------------------------------------------------ subcommands
 
 def cmd_start(args) -> None:
-    state = State.load()
+    state = _load_state()
     missions = _load_missions()
     ok, msg = docker_env.docker_available()
     if not ok:
@@ -138,7 +161,7 @@ def cmd_start(args) -> None:
 
 
 def cmd_brief(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     mission = _current(state, missions)
@@ -150,7 +173,7 @@ def cmd_brief(args) -> None:
 
 
 def cmd_check(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     mission = _current(state, missions)
@@ -158,9 +181,15 @@ def cmd_check(args) -> None:
         ui.info("[green]Campaign already complete — nothing left to check.[/]")
         return
     _ensure_env(mission, state)
-    with ui.console.status(f"[bold]Auditing the fleet for mission {mission.label}…[/]"):
-        results = checks.run_all(mission, state.workspace_path)
-    passed = ui.check_results(mission, results)
+    ui.check_header(mission)
+    total = len(mission.checks)
+    with ui.console.status("") as spinner:
+        def on_start(check: dict) -> None:
+            n = mission.checks.index(check) + 1
+            spinner.update(f"[bold]checking {n}/{total}[/] [dim]{ui.escape(check['desc'])}[/]")
+        results = checks.run_all(mission, state.workspace_path,
+                                 on_result=ui.check_result, on_start=on_start)
+    passed = ui.check_summary(results)
     if not passed:
         ui.info("[dim]Fix it and run `quest check` again. `quest hint` if you're stuck.[/]")
         sys.exit(1)
@@ -181,7 +210,7 @@ def cmd_check(args) -> None:
 
 
 def cmd_hint(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     mission = _current(state, missions)
@@ -196,21 +225,21 @@ def cmd_hint(args) -> None:
 
 
 def cmd_status(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     ui.status(missions, state, _current(state, missions))
 
 
 def cmd_map(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     ui.campaign_map(missions, state)
 
 
 def cmd_reset(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     mission = _current(state, missions)
@@ -224,11 +253,16 @@ def cmd_reset(args) -> None:
 
 
 def cmd_solution(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     if args.mission:
-        mission = missions_mod.by_id(missions, args.mission)
+        try:
+            mission = missions_mod.by_id(missions, args.mission)
+        except MissionError:
+            ui.error(f"no mission called {args.mission!r} — ids look like act1-02 "
+                     "(act number, then the mission's number within it)")
+            sys.exit(1)
     else:
         done = [m for m in missions if state.is_complete(m.id)]
         if not done:
@@ -243,7 +277,7 @@ def cmd_solution(args) -> None:
 
 
 def cmd_env(args) -> None:
-    state = State.load()
+    state = _load_state()
     _require_started(state)
     missions = _load_missions()
     mission = _current(state, missions)

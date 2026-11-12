@@ -19,17 +19,36 @@ REQUIRED_FIELDS = [
     "solution", "debrief",
 ]
 
-CHECK_TYPES = {
+# Every check type, with the keys its validator cannot run without. A tuple
+# means "any one of these". This table is the source of truth: CHECK_TYPES is
+# derived from it, and checks.py must provide exactly one handler per entry.
+CHECK_REQUIRED: dict[str, tuple] = {
     # state on managed hosts (via docker exec — independent of the learner's SSH setup)
-    "pkg", "service_active", "service_enabled", "user", "user_in_group",
-    "file_exists", "file_absent", "file_contains", "file_not_contains",
-    "file_stat", "port", "http", "command", "dynamic_file_contains",
+    "pkg": ("pkg",),
+    "service_active": ("service",),
+    "service_enabled": ("service",),
+    "user": ("user",),
+    "user_in_group": ("user", "group"),
+    "file_exists": ("path",),
+    "file_absent": ("path",),
+    "file_contains": ("path", ("pattern", "patterns")),
+    "file_not_contains": ("path", ("pattern", "patterns")),
+    "file_stat": ("path",),
+    "port": ("port",),
+    "http": (),
+    "command": ("cmd",),
+    "dynamic_file_contains": ("path", "pairs"),
     # state / process on the control node (run in the learner's workspace)
-    "local_file_exists", "local_file_contains", "local_command",
-    "workspace_scan_absent",
+    "local_file_exists": ("path",),
+    "local_file_contains": ("path", ("pattern", "patterns")),
+    "local_command": ("cmd",),
+    "workspace_scan_absent": ("pattern",),
     # process checks
-    "ansible_ping", "playbook_idempotent",
+    "ansible_ping": (),
+    "playbook_idempotent": ("playbook",),
 }
+
+CHECK_TYPES = set(CHECK_REQUIRED)
 
 # checks that address a managed host and therefore need host/hosts
 HOST_CHECKS = {
@@ -93,10 +112,26 @@ def _validate(data: dict, path: Path) -> None:
         if c["id"] in seen_ids:
             raise MissionError(f"{path}: duplicate check id {c['id']!r}")
         seen_ids.add(c["id"])
+        # A missing key would otherwise only surface mid-game, as a
+        # "validator error: 'pkg'" on a check the learner cannot fix.
+        for need in CHECK_REQUIRED[c["type"]]:
+            options = need if isinstance(need, tuple) else (need,)
+            if not any(c.get(o) not in (None, "", []) for o in options):
+                raise MissionError(
+                    f"{path}: check {c['id']} ({c['type']}): needs "
+                    + " or ".join(f"{o}:" for o in options))
+        if c["type"] == "dynamic_file_contains":
+            for pair in c["pairs"]:
+                if not isinstance(pair, dict) or not {"shell", "template"} <= set(pair):
+                    raise MissionError(
+                        f"{path}: check {c['id']}: each pair needs shell: and template:")
         if c["type"] in HOST_CHECKS:
             hosts = c.get("hosts") or ([c["host"]] if c.get("host") else None)
             if not hosts:
                 raise MissionError(f"{path}: check {c['id']}: needs host: or hosts:")
+            if not isinstance(hosts, list):
+                raise MissionError(
+                    f"{path}: check {c['id']}: hosts: must be a list (use host: for one)")
             for h in hosts:
                 if h != "all" and h not in data["hosts"]:
                     raise MissionError(

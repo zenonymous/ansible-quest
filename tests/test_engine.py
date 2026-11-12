@@ -192,3 +192,111 @@ def test_autoplay_commands_are_strings():
             assert isinstance(cmd, str), f"{m.id}: autoplay command not a string"
         for path, content in m.autoplay.get("files", {}).items():
             assert isinstance(content, str) and content.strip(), f"{m.id}: {path}"
+
+
+def test_local_command_timeout_kills_the_whole_tree(tmp_path):
+    """A timed-out check must not leave its children running against the fleet."""
+    import time
+    marker = tmp_path / "survivor"
+    t0 = time.time()
+    result = checks.run_check(
+        {"id": "x", "desc": "d", "type": "local_command", "fail": "f", "timeout": 1,
+         "cmd": f"(sleep 3; touch {marker}) & sleep 30", "expect": {"rc": 0}},
+        _mission_stub(), tmp_path)
+    assert not result.passed and "timed out" in result.detail
+    assert time.time() - t0 < 10
+    time.sleep(3.5)
+    assert not marker.exists(), "background child outlived the timeout"
+
+
+# ---------------------------------------------------------------- cli
+
+def _quest(monkeypatch, capsys, *argv):
+    from ansible_quest import cli
+    monkeypatch.setattr(sys, "argv", ["quest", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    return exc.value.code, capsys.readouterr().out
+
+
+def test_solution_unknown_mission_is_an_error_not_a_traceback(monkeypatch, capsys):
+    s = State.load()
+    s.current = "act1-02"
+    s.mark_complete("act1-01")
+    s.save()
+    code, out = _quest(monkeypatch, capsys, "solution", "act99-01")
+    assert code == 1 and "act99-01" in out
+
+
+def test_corrupt_state_is_an_error_not_a_traceback(monkeypatch, capsys):
+    path = config.state_file()
+    path.parent.mkdir(parents=True)
+    path.write_text("{ not json")
+    code, out = _quest(monkeypatch, capsys, "status")
+    assert code == 2 and "state.json" in out.replace("\n", "")
+
+
+def test_stale_current_mission_is_an_error_not_a_traceback(monkeypatch, capsys):
+    s = State.load()
+    s.current = "act1-99"
+    s.save()
+    code, out = _quest(monkeypatch, capsys, "brief")
+    assert code == 2 and "act1-99" in out
+
+
+def test_every_check_type_has_exactly_one_handler():
+    assert set(checks._HANDLERS) == missions.CHECK_TYPES == set(missions.CHECK_REQUIRED)
+
+
+def test_fleet_is_labelled_with_its_owner():
+    """Autoplay tells a learner's live fleet from its own by this label."""
+    labels = docker_env.compose_spec(["web01"])["services"]["web01"]["labels"]
+    assert labels["quest.home"] == str(config.quest_home())
+
+
+# ---------------------------------------------------------------- autoplay
+
+def _autoplay(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "autoplay", Path(__file__).parent / "autoplay.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "SNAPSHOTS", tmp_path / "snapshots")
+    return mod
+
+
+def _run_tree(root: Path) -> Path:
+    (root / "home" / ".ansible-quest" / "keys").mkdir(parents=True)
+    (root / "home" / ".ansible" / "cp").mkdir(parents=True)
+    (root / "nimbus").mkdir()
+    return root
+
+
+def test_snapshot_roundtrip_carries_side_effects_and_follows_the_move(tmp_path, monkeypatch):
+    ap = _autoplay(tmp_path, monkeypatch)
+    ms = missions.load_all()
+    old = _run_tree(tmp_path / "run1")
+    script = old / "nimbus" / "inventory.py"
+    script.write_text("#!/usr/bin/env python3\n")
+    script.chmod(0o755)                                       # a command's side effect
+    (old / "nimbus" / "ansible.cfg").write_text(f"roles_path = {old}/nimbus/roles\n")
+    (old / "home" / ".ansible-quest" / "keys" / "id_ed25519").write_text("run1 key")
+    ap.save_snapshot(ms, ms[2], old)
+
+    new = _run_tree(tmp_path / "run2")
+    assert ap.restore_snapshot(ms, ms[2], new)
+    assert (new / "nimbus" / "inventory.py").stat().st_mode & 0o111
+    assert (new / "nimbus" / "ansible.cfg").read_text() == f"roles_path = {new}/nimbus/roles\n"
+    assert not (new / "home" / ".ansible-quest" / "keys" / "id_ed25519").exists(), \
+        "a snapshot must not carry another run's SSH key"
+
+
+def test_snapshot_is_refused_when_missing_or_stale(tmp_path, monkeypatch):
+    ap = _autoplay(tmp_path, monkeypatch)
+    ms = missions.load_all()
+    new = _run_tree(tmp_path / "run2")
+    assert not ap.restore_snapshot(ms, ms[2], new)            # never taken
+    ap.save_snapshot(ms, ms[2], _run_tree(tmp_path / "run1"))
+    (ap.SNAPSHOTS / ms[2].id / "key").write_text("built from older mission files")
+    assert not ap.restore_snapshot(ms, ms[2], new)

@@ -201,6 +201,7 @@ solution: |
         ansible.builtin.copy:
           content: "{{ app_release }}\n"
           dest: /var/www/html/release.txt
+          mode: "0644"
 
     post_tasks:
       - name: Health gate — stop the line if unhealthy
@@ -275,6 +276,7 @@ autoplay:
             ansible.builtin.copy:
               content: "{{ app_release }}\n"
               dest: /var/www/html/release.txt
+              mode: "0644"
 
         post_tasks:
           - name: Health gate — stop the line if unhealthy

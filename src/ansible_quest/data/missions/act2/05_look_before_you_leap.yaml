@@ -154,11 +154,12 @@ solution: |
     tags: [base]
     tasks:
       - name: Standard tools
-        ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: yes}
+        ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: true}
       - name: Login banner
         ansible.builtin.copy:
           content: "Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\n"
           dest: /etc/motd
+          mode: "0644"
 
   - name: Web stack
     hosts: web
@@ -166,9 +167,9 @@ solution: |
     tags: [web]
     tasks:
       - name: nginx installed
-        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
       - name: nginx running and enabled
-        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+        ansible.builtin.service: {name: nginx, state: started, enabled: true}
       - name: Maintenance dir
         ansible.builtin.file: {path: /var/www/html/maint, state: directory, mode: "0755"}
       - name: Maintenance page
@@ -177,6 +178,7 @@ solution: |
             <h1>Down for maintenance</h1>
             <p>back soon - nimbus ops</p>
           dest: /var/www/html/maint/index.html
+          mode: "0644"
 
   - name: People
     hosts: production
@@ -186,7 +188,7 @@ solution: |
       - name: Devs group
         ansible.builtin.group: {name: devs, state: present}
       - name: Marcus
-        ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: yes}
+        ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: true}
       - name: Marcus .ssh
         ansible.builtin.file:
           {path: /home/marcus/.ssh, state: directory, owner: marcus, group: marcus, mode: "0700"}
@@ -239,11 +241,12 @@ autoplay:
         tags: [base]
         tasks:
           - name: Standard tools
-            ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: yes}
+            ansible.builtin.apt: {name: [htop, curl], state: present, update_cache: true}
           - name: Login banner
             ansible.builtin.copy:
               content: "Nimbus Labs infrastructure. Managed by Ansible. Marcus, log off.\n"
               dest: /etc/motd
+              mode: "0644"
 
       - name: Web stack
         hosts: web
@@ -251,9 +254,9 @@ autoplay:
         tags: [web]
         tasks:
           - name: nginx installed
-            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
           - name: nginx running and enabled
-            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+            ansible.builtin.service: {name: nginx, state: started, enabled: true}
           - name: Maintenance dir
             ansible.builtin.file: {path: /var/www/html/maint, state: directory, mode: "0755"}
           - name: Maintenance page
@@ -262,6 +265,7 @@ autoplay:
                 <h1>Down for maintenance</h1>
                 <p>back soon - nimbus ops</p>
               dest: /var/www/html/maint/index.html
+              mode: "0644"
 
       - name: People
         hosts: production
@@ -271,7 +275,7 @@ autoplay:
           - name: Devs group
             ansible.builtin.group: {name: devs, state: present}
           - name: Marcus
-            ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: yes}
+            ansible.builtin.user: {name: marcus, shell: /bin/bash, groups: devs, append: true}
           - name: Marcus .ssh
             ansible.builtin.file:
               {path: /home/marcus/.ssh, state: directory, owner: marcus, group: marcus, mode: "0700"}

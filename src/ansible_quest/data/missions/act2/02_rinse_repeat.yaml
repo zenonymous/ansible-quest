@@ -95,6 +95,7 @@ hints:
           <h1>Down for maintenance</h1>
           <p>back soon - nimbus ops</p>
         dest: /var/www/html/maint/index.html
+        mode: "0644"
     ```
     The directory task precedes it.
 
@@ -159,6 +160,7 @@ solution: |
             <h1>Down for maintenance</h1>
             <p>back soon - nimbus ops</p>
           dest: /var/www/html/maint/index.html
+          mode: "0644"
   ```
 
   ```bash
@@ -207,6 +209,7 @@ autoplay:
                 <h1>Down for maintenance</h1>
                 <p>back soon - nimbus ops</p>
               dest: /var/www/html/maint/index.html
+              mode: "0644"
   commands:
     - "ansible-playbook -i inventory.ini act2/webserver.yml"
     - "ansible-playbook -i inventory.ini act2/maintenance.yml"

@@ -86,7 +86,18 @@ Move it aside, or point QUEST_HOME somewhere else, and re-run ./setup.sh"
 Debian 13:  sudo apt-get install -y python3-venv"
 fi
 "$VENV/bin/pip" install --quiet --upgrade pip
-"$VENV/bin/pip" install --quiet -e "$HERE[tooling]"
+# constraints.txt is the toolchain the full campaign was last verified against.
+# It can only be honoured where those releases exist for this Python, so an
+# install that cannot satisfy it falls back to whatever pip resolves — loudly,
+# because that is exactly the situation in which a late-act mission may break.
+if [[ "${QUEST_UNPINNED:-0}" == 1 ]]; then
+    say "QUEST_UNPINNED=1 — installing the newest tool versions pip resolves"
+    "$VENV/bin/pip" install --quiet --upgrade -e "$HERE[tooling]"
+elif ! "$VENV/bin/pip" install --quiet -c "$HERE/constraints.txt" -e "$HERE[tooling]"; then
+    say "Could not install the verified tool versions (constraints.txt) on $("$PYTHON" --version)"
+    say "Falling back to unpinned versions — run tests/e2e.sh all to check the campaign still passes"
+    "$VENV/bin/pip" install --quiet -e "$HERE[tooling]"
+fi
 
 say "Linking CLI tools into $BIN_DIR"
 mkdir -p "$BIN_DIR"

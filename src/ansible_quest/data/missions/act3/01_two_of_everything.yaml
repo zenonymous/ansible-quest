@@ -41,6 +41,7 @@ explainer: |
     ansible.builtin.copy:
       content: "{{ banner_text }}\n"
       dest: /etc/motd
+      mode: "0644"
   ```
 
   Where does `banner_text` come from? Ansible looks in *directories named
@@ -99,6 +100,7 @@ hints:
       ansible.builtin.copy:
         content: "{{ banner_text }}\n"
         dest: /etc/motd
+        mode: "0644"
     ```
 
 checks:
@@ -179,6 +181,7 @@ solution: |
         ansible.builtin.copy:
           content: "{{ banner_text }}\n"
           dest: /etc/motd
+          mode: "0644"
   ```
 
   **Commentary.** Count what happened: 4 tiny data files, 1 task, N hosts.
@@ -245,5 +248,6 @@ autoplay:
             ansible.builtin.copy:
               content: "{{ banner_text }}\n"
               dest: /etc/motd
+              mode: "0644"
   commands:
     - "ansible-playbook -i inventory.yml act3/banners.yml"

@@ -58,6 +58,7 @@ explainer: |
     ansible.builtin.template:
       src: templates/nimbus-site.conf.j2
       dest: /etc/nginx/sites-available/nimbus.conf
+      mode: "0644"
     notify: Reload nginx
   ```
 
@@ -179,19 +180,21 @@ solution: |
     become: true
     tasks:
       - name: Nginx present
-        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
       - name: Nginx up
-        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+        ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
       - name: Landing page announces its host
         ansible.builtin.template:
           src: templates/index.html.j2
           dest: /var/www/html/index.html
+          mode: "0644"
 
       - name: Tuning drop-in (computed)
         ansible.builtin.template:
           src: templates/nimbus-tuning.conf.j2
           dest: /etc/nginx/conf.d/nimbus.conf
+          mode: "0644"
         notify: Reload nginx
 
     handlers:
@@ -240,19 +243,21 @@ autoplay:
         become: true
         tasks:
           - name: Nginx present
-            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
           - name: Nginx up
-            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+            ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
           - name: Landing page announces its host
             ansible.builtin.template:
               src: templates/index.html.j2
               dest: /var/www/html/index.html
+              mode: "0644"
 
           - name: Tuning drop-in (computed)
             ansible.builtin.template:
               src: templates/nimbus-tuning.conf.j2
               dest: /etc/nginx/conf.d/nimbus.conf
+              mode: "0644"
             notify: Reload nginx
 
         handlers:

@@ -163,3 +163,128 @@ debrief: x
 """)
     with pytest.raises(missions.MissionError, match="unknown type"):
         missions.load_all(tmp_path)
+
+
+# ------------------------------------------------- house conventions (CLAUDE.md)
+#
+# The reference solutions are what a learner compares their own work against,
+# so they follow the same rules act 6 teaches ansible-lint to enforce. This is
+# a cheap structural pass over every autoplay YAML file — it is not a linter,
+# it just keeps the three rules that have actually drifted from drifting again.
+
+_TASK_KEYWORDS = set("""
+    name when become become_user become_method become_flags register notify
+    loop loop_control vars tags changed_when failed_when delegate_to
+    delegate_facts run_once ignore_errors ignore_unreachable block rescue
+    always until retries delay async poll environment args check_mode diff
+    no_log listen any_errors_fatal throttle timeout connection module_defaults
+    collections debugger remote_user port action local_action
+""".split())
+_TASK_SECTIONS = {"tasks", "handlers", "pre_tasks", "post_tasks"}
+
+
+def _convention_findings():
+    import re
+
+    import yaml
+
+    findings = []
+    local_modules = set()          # library/<name>.py — legitimately has no FQCN
+
+    def walk_tasks(tasks, where):
+        for task in tasks or []:
+            if not isinstance(task, dict):
+                continue
+            for key, value in task.items():
+                if key in ("block", "rescue", "always"):
+                    walk_tasks(value, where)
+                elif key in _TASK_KEYWORDS or key.startswith("with_"):
+                    continue
+                else:
+                    if "." not in key and key not in local_modules:
+                        findings.append(f"{where}: module {key!r} is not an FQCN")
+                    if (key.rsplit(".", 1)[-1] in ("copy", "template")
+                            and isinstance(value, dict) and "mode" not in value):
+                        findings.append(f"{where}: {key} to {value.get('dest')} has no mode:")
+
+    def walk_truthy(node, where):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, str) and value.lower() in ("yes", "no", "on", "off"):
+                    findings.append(f"{where}: `{key}: {value}` — use true/false")
+                walk_truthy(value, where)
+        elif isinstance(node, list):
+            for item in node:
+                walk_truthy(item, where)
+
+    for m in ALL:
+        files = m.autoplay.get("files", {})
+        local_modules.update(Path(p).stem for p in files
+                             if re.search(r"(^|/)library/[^/]+\.py$", p))
+        for rel, content in files.items():
+            if not rel.endswith((".yml", ".yaml")):
+                continue
+            where = f"{m.id} {rel}"
+            # BaseLoader keeps every scalar a string, so `yes` is still visible
+            data = yaml.load(content, Loader=yaml.BaseLoader)
+            walk_truthy(data, where)
+            if not isinstance(data, list):
+                continue
+            if re.search(r"(^|/)(tasks|handlers)/", rel):
+                walk_tasks(data, where)
+            else:
+                for play in data:
+                    if isinstance(play, dict):
+                        for section in _TASK_SECTIONS & set(play):
+                            walk_tasks(play[section], where)
+    return findings
+
+
+def test_reference_solutions_follow_house_conventions():
+    findings = _convention_findings()
+    assert not findings, "\n" + "\n".join(findings)
+
+
+def test_convention_check_actually_sees_tasks():
+    """Guard the guard: if the walker stopped recognising plays, the test above
+    would pass on nothing."""
+    import yaml
+
+    bad = yaml.load("""
+- hosts: all
+  become: yes
+  tasks:
+    - name: no fqcn, no mode
+      copy: {content: x, dest: /tmp/x}
+    - block:
+        - ansible.builtin.template: {src: a.j2, dest: /tmp/a}
+""", Loader=yaml.BaseLoader)
+    from types import SimpleNamespace
+    fake = SimpleNamespace(id="t", autoplay={"files": {"site.yml": yaml.safe_dump(bad)}})
+    global ALL
+    real, ALL = ALL, [fake]
+    try:
+        found = "\n".join(_convention_findings())
+    finally:
+        ALL = real
+    assert "not an FQCN" in found and found.count("has no mode") == 2 and "true/false" in found
+
+
+@pytest.mark.parametrize("broken, complaint", [
+    ({"type": "pkg", "host": "web01"}, "needs pkg:"),
+    ({"type": "file_contains", "host": "web01", "path": "/etc/motd"}, "pattern: or patterns:"),
+    ({"type": "playbook_idempotent"}, "needs playbook:"),
+    ({"type": "dynamic_file_contains", "host": "web01", "path": "/x",
+      "pairs": [{"shell": "hostname"}]}, "shell: and template:"),
+    ({"type": "pkg", "pkg": "nginx", "hosts": "web01"}, "must be a list"),
+])
+def test_check_missing_its_required_keys_is_rejected(tmp_path, broken, complaint):
+    import yaml
+
+    data = yaml.safe_load(ALL[0].path.read_text())
+    data["checks"] = [{"id": "x", "desc": "d", "fail": "f", **broken}]
+    act = tmp_path / "act1"
+    act.mkdir()
+    (act / "01_x.yaml").write_text(yaml.safe_dump(data))
+    with pytest.raises(missions.MissionError, match=complaint):
+        missions.load_all(tmp_path)

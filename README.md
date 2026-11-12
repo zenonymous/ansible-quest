@@ -155,6 +155,10 @@ mission's built-in reference solution and asserts every check **passes**.
 Unit tests (`pytest tests/`, no Docker needed) validate all mission
 schemas, the state machine, compose generation, and the check runners.
 
+The autoplayer uses the same container names and ports as the game, so it
+refuses to start while your own campaign's fleet is running (`--force`
+overrides; `quest reset` rebuilds your fleet afterwards).
+
 ## Adding or tweaking missions
 
 Missions are pure data — one YAML file per mission under
@@ -182,7 +186,7 @@ briefing: |            # the story (markdown; rendered in terminal)
 explainer: |           # teach the new concept, with examples
 objectives: [...]      # what state, which hosts
 hints: [nudge, concept, partial-example]   # exactly 3
-checks:                # see CHECK_TYPES in src/ansible_quest/missions.py
+checks:                # see CHECK_REQUIRED in src/ansible_quest/missions.py
   - id: unique-id
     desc: "shown in the checklist"
     type: pkg | service_active | file_contains | http | command |
@@ -219,8 +223,11 @@ the mission YAML:
   and the two disagree inside a Proxmox LXC.
 - **The campaign is stateful.** Each mission inherits `~/nimbus` from the
   ones before it — roles, `ansible.cfg`, `inventory/`. So a mission can only
-  be replayed in order: `autoplay.py --mission act5-05` alone fails for want
-  of act4's role, which is expected, not a bug. It also means an earlier
+  be replayed in order. `autoplay.py --mission act5-05` handles that by
+  starting from a workspace snapshot that the last full run (`e2e.sh all`)
+  saved just before that mission; without a current snapshot it can only
+  recreate earlier missions' files, not what their commands did, and a
+  failure may then be the harness rather than the mission. It also means an earlier
   mission can break a later one from a distance (act5-03 makes `inventory` a
   directory, which moves where `group_vars` must live for act5-05).
 - **A second code path silently undoes the first.** Act 8 ships the healing
@@ -235,11 +242,13 @@ the mission YAML:
   unfixable service needs `Type=exec`. Similarly `systemctl mask` does nothing
   at all when the unit file physically lives in `/etc/systemd/system`, which
   is where the mask symlink itself would go.
-- **Tooling drifts out from under the missions.** Pinned nothing, so
-  `ansible-lint` and `molecule` arrive at whatever version pip resolves.
-  Molecule ≥ 6 stopped injecting `ANSIBLE_ROLES_PATH`, so act6-04's scenario
-  has to set it or `molecule test` dies in the `syntax` step. Only
-  `tests/e2e.sh all` catches this class.
+- **Tooling drifts out from under the missions.** `ansible-lint` and
+  `molecule` change behaviour between releases: Molecule ≥ 6 stopped
+  injecting `ANSIBLE_ROLES_PATH`, so act6-04's scenario has to set it or
+  `molecule test` dies in the `syntax` step. `constraints.txt` records the
+  versions the whole campaign last passed against, and `setup.sh` installs
+  those. `QUEST_UNPINNED=1 ./setup.sh` takes the newest instead; only
+  `tests/e2e.sh all` tells you whether that worked.
 
 New hosts go in `src/ansible_quest/data/hosts.yaml` (stable SSH/HTTP ports
 and group labels).

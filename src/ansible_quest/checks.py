@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -55,11 +56,27 @@ def _local_run(cmd: str, workspace: Path, timeout: int = 120) -> subprocess.Comp
     # terminal, and anything that asks a question — a playbook left with
     # `debugger: on_failed`, a vault prompt, an ssh host-key confirmation —
     # blocks `quest check` forever instead of failing with something readable.
-    return subprocess.run(
+    #
+    # The command gets its own session so a timeout can kill the whole tree.
+    # Killing only the shell orphans whatever it started: a timed-out
+    # ansible-playbook (or molecule run) would carry on changing the fleet
+    # underneath the checks that come after it.
+    proc = subprocess.Popen(
         cmd, shell=True, cwd=workspace, env=_local_env(),
-        capture_output=True, text=True, timeout=timeout,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+        start_new_session=True,
     )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:  # timeout, or Ctrl-C during a long playbook run
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def _snip(text: str, limit: int = 400) -> str:
@@ -387,53 +404,43 @@ def _check_playbook_idempotent(check: dict, workspace: Path) -> tuple[bool, str]
 
 # ---------------------------------------------------------------- dispatcher
 
+# One handler per entry in missions.CHECK_REQUIRED (a unit test holds the two
+# tables together). Host checks take the mission, control-node checks the
+# workspace; the lambdas give them one calling convention.
+_HANDLERS = {
+    "pkg": lambda c, m, w: _check_pkg(c, m),
+    "service_active": lambda c, m, w: _check_service(c, m, "is-active"),
+    "service_enabled": lambda c, m, w: _check_service(c, m, "is-enabled"),
+    "user": lambda c, m, w: _check_user(c, m),
+    "user_in_group": lambda c, m, w: _check_user_in_group(c, m),
+    "file_exists": lambda c, m, w: _check_file_exists(c, m, True),
+    "file_absent": lambda c, m, w: _check_file_exists(c, m, False),
+    "file_contains": lambda c, m, w: _check_file_contains(c, m, True),
+    "file_not_contains": lambda c, m, w: _check_file_contains(c, m, False),
+    "file_stat": lambda c, m, w: _check_file_stat(c, m),
+    "port": lambda c, m, w: _check_port(c, m),
+    "http": lambda c, m, w: _check_http(c, m),
+    "command": lambda c, m, w: _check_command(c, m),
+    "dynamic_file_contains": lambda c, m, w: _check_dynamic_file_contains(c, m),
+    "local_file_exists": lambda c, m, w: _check_local_file_exists(c, w),
+    "local_file_contains": lambda c, m, w: _check_local_file_contains(c, w),
+    "local_command": lambda c, m, w: _check_local_command(c, w),
+    "workspace_scan_absent": lambda c, m, w: _check_workspace_scan_absent(c, w),
+    "ansible_ping": lambda c, m, w: _check_ansible_ping(c, w),
+    "playbook_idempotent": lambda c, m, w: _check_playbook_idempotent(c, w),
+}
+
+
 def run_check(check: dict, mission: Mission, workspace: Path) -> CheckResult:
     ctype = check["type"]
     try:
-        if ctype == "pkg":
-            ok, detail = _check_pkg(check, mission)
-        elif ctype == "service_active":
-            ok, detail = _check_service(check, mission, "is-active")
-        elif ctype == "service_enabled":
-            ok, detail = _check_service(check, mission, "is-enabled")
-        elif ctype == "user":
-            ok, detail = _check_user(check, mission)
-        elif ctype == "user_in_group":
-            ok, detail = _check_user_in_group(check, mission)
-        elif ctype == "file_exists":
-            ok, detail = _check_file_exists(check, mission, True)
-        elif ctype == "file_absent":
-            ok, detail = _check_file_exists(check, mission, False)
-        elif ctype == "file_contains":
-            ok, detail = _check_file_contains(check, mission, True)
-        elif ctype == "file_not_contains":
-            ok, detail = _check_file_contains(check, mission, False)
-        elif ctype == "file_stat":
-            ok, detail = _check_file_stat(check, mission)
-        elif ctype == "port":
-            ok, detail = _check_port(check, mission)
-        elif ctype == "http":
-            ok, detail = _check_http(check, mission)
-        elif ctype == "command":
-            ok, detail = _check_command(check, mission)
-        elif ctype == "dynamic_file_contains":
-            ok, detail = _check_dynamic_file_contains(check, mission)
-        elif ctype == "local_file_exists":
-            ok, detail = _check_local_file_exists(check, workspace)
-        elif ctype == "local_file_contains":
-            ok, detail = _check_local_file_contains(check, workspace)
-        elif ctype == "local_command":
-            ok, detail = _check_local_command(check, workspace)
-        elif ctype == "workspace_scan_absent":
-            ok, detail = _check_workspace_scan_absent(check, workspace)
-        elif ctype == "ansible_ping":
-            ok, detail = _check_ansible_ping(check, workspace)
-        elif ctype == "playbook_idempotent":
-            ok, detail = _check_playbook_idempotent(check, workspace)
-        else:  # unreachable: schema validation rejects unknown types
+        handler = _HANDLERS.get(ctype)
+        if handler is None:  # unreachable: schema validation rejects unknown types
             ok, detail = False, f"unknown check type {ctype!r}"
-    except subprocess.TimeoutExpired:
-        ok, detail = False, "check timed out"
+        else:
+            ok, detail = handler(check, mission, workspace)
+    except subprocess.TimeoutExpired as e:
+        ok, detail = False, f"check timed out after {e.timeout:.0f}s"
     except Exception as e:  # a broken check must fail loudly, not crash the game
         ok, detail = False, f"validator error: {e}"
     return CheckResult(
@@ -442,9 +449,12 @@ def run_check(check: dict, mission: Mission, workspace: Path) -> CheckResult:
     )
 
 
-def run_all(mission: Mission, workspace: Path, on_result=None) -> list[CheckResult]:
+def run_all(mission: Mission, workspace: Path, on_result=None,
+            on_start=None) -> list[CheckResult]:
     results = []
     for check in mission.checks:
+        if on_start:
+            on_start(check)
         result = run_check(check, mission, workspace)
         results.append(result)
         if on_result:

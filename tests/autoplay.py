@@ -13,6 +13,14 @@ Usage:
   tests/autoplay.py --acts all
   tests/autoplay.py --mission act2-03
   tests/autoplay.py --keep            # keep workspace + containers on exit
+  tests/autoplay.py --force           # run even though your own fleet is up
+
+A full run (`--acts all`) saves a snapshot of the workspace after every
+mission. `--mission X` starts from the snapshot taken just before X, so it
+sees everything earlier missions *did* (exec bits, galaxy installs, vault
+setup, built artifacts), not only the files they wrote. Snapshots are keyed on
+the mission files they were built from; a stale or missing one falls back to
+materializing earlier missions' files only, and says so.
 
 State is fully isolated: a temp HOME containing a temp QUEST_HOME (fresh SSH
 key), plus a temp workspace. Your own quest progress and ~/nimbus are
@@ -23,6 +31,7 @@ real path, `~/.ansible-quest/keys/id_ed25519`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -42,6 +51,87 @@ def log(msg: str) -> None:
 def die(msg: str) -> None:
     print(f"\033[1;31m[autoplay] FAIL:\033[0m {msg}", flush=True)
     sys.exit(1)
+
+
+# Captured before setup_isolated_env() moves HOME / QUEST_HOME out from under us.
+REAL_HOME = Path.home()
+REAL_QUEST_HOME = Path(os.environ.get("QUEST_HOME", str(REAL_HOME / ".ansible-quest")))
+SNAPSHOTS = Path(os.environ.get("XDG_CACHE_HOME", str(REAL_HOME / ".cache"))) \
+    / "ansible-quest" / "autoplay-snapshots"
+
+
+def _snapshot_skip(directory: str, names: list[str]) -> set[str]:
+    """Leave out what belongs to one run only: the throwaway SSH key, and
+    Ansible's connection sockets and scratch space (sockets cannot be copied)."""
+    skip = {n for n in names if (Path(directory) / n).is_socket()}
+    if ".ansible-quest" in names:
+        skip.add(".ansible-quest")
+    if Path(directory).name == ".ansible":
+        skip |= {"cp", "tmp"} & set(names)
+    return skip
+
+
+def _campaign_key(all_missions, upto) -> str:
+    """Fingerprint of every mission file up to and including `upto` — a
+    snapshot is only as good as the missions that produced it."""
+    digest = hashlib.sha256()
+    for m in all_missions:
+        digest.update(m.path.read_bytes())
+        if m.id == upto.id:
+            break
+    return digest.hexdigest()
+
+
+def save_snapshot(all_missions, mission, tmp: Path) -> None:
+    dest = SNAPSHOTS / mission.id
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    for part in ("home", "nimbus"):
+        shutil.copytree(tmp / part, dest / part, symlinks=True, ignore=_snapshot_skip)
+    (dest / "origin").write_text(str(tmp))
+    # written last: a snapshot without a key is an interrupted one, never used
+    (dest / "key").write_text(_campaign_key(all_missions, mission))
+
+
+def restore_snapshot(all_missions, before, tmp: Path) -> bool:
+    """Lay the snapshot taken after mission `before` into this run's tmp tree.
+    False if there is none, or it was built from different mission files."""
+    src = SNAPSHOTS / before.id
+    key = src / "key"
+    if not key.exists() or key.read_text() != _campaign_key(all_missions, before):
+        return False
+    origin = (src / "origin").read_text()
+    for part in ("home", "nimbus"):
+        shutil.copytree(src / part, tmp / part, symlinks=True, dirs_exist_ok=True)
+        # anything that recorded the old run's absolute path must follow the move
+        for path in (tmp / part).rglob("*"):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
+                continue
+            try:
+                text = path.read_text()
+            except (UnicodeDecodeError, OSError):
+                continue
+            if origin in text:
+                path.write_text(text.replace(origin, str(tmp)))
+    return True
+
+
+def materialize_files(all_missions, target, workspace: Path) -> None:
+    """Fallback for `--mission`: earlier missions' files, but not the side
+    effects of their commands."""
+    for m in all_missions:
+        if m.id == target.id:
+            break
+        for rel, content in {**m.workspace_files,
+                             **m.autoplay.get("files", {})}.items():
+            p = workspace / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+            if content.startswith("#!"):
+                # prior missions' commands (e.g. chmod +x on the act5
+                # inventory script) are not replayed — restore the exec
+                # bit or every later standalone mission loses inventory
+                p.chmod(0o755)
 
 
 def setup_isolated_env(tmp: Path) -> Path:
@@ -124,6 +214,9 @@ def main() -> None:
     parser.add_argument("--skip-negative", action="store_true")
     parser.add_argument("--keep", action="store_true",
                         help="keep temp workspace and containers afterwards")
+    parser.add_argument("--force", action="store_true",
+                        help="run even if your own campaign's fleet is up "
+                             "(autoplay replaces it; `quest reset` rebuilds it)")
     args = parser.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="quest-autoplay-"))
@@ -136,24 +229,30 @@ def main() -> None:
         die(f"docker unavailable: {msg}")
     if not docker_env.image_exists():
         die("base image missing — run ./setup.sh first")
+    # Container names and ports are global, so the first provision below tears
+    # down whatever fleet is running — including one somebody is mid-mission on.
+    mine = docker_env.running_hosts(home=REAL_QUEST_HOME)
+    if mine and not args.force:
+        shutil.rmtree(tmp, ignore_errors=True)
+        die(f"your own campaign's fleet is running ({', '.join(sorted(mine))}) and "
+            f"autoplay would destroy it, along with anything you have done on those "
+            f"servers.\n  Finish or `quest check` your mission first, or pass --force "
+            f"(afterwards `quest reset` rebuilds the fleet from scratch).")
 
     all_missions = missions.load_all()
     if args.mission:
         target = missions.by_id(all_missions, args.mission)
-        # materialize prior missions' artifacts (workspace accumulates in real play)
-        for m in all_missions:
-            if m.id == target.id:
-                break
-            for rel, content in {**m.workspace_files,
-                                 **m.autoplay.get("files", {})}.items():
-                p = workspace / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content)
-                if content.startswith("#!"):
-                    # prior missions' commands (e.g. chmod +x on the act5
-                    # inventory script) are not replayed — restore the exec
-                    # bit or every later standalone mission loses inventory
-                    p.chmod(0o755)
+        index = [m.id for m in all_missions].index(target.id)
+        if index == 0:
+            pass
+        elif restore_snapshot(all_missions, all_missions[index - 1], tmp):
+            log(f"workspace restored from the snapshot after {all_missions[index - 1].id}")
+        else:
+            log(f"no current snapshot after {all_missions[index - 1].id} — materializing "
+                f"earlier missions' FILES only; their commands' side effects are missing. "
+                f"A failure here may be the harness: `autoplay.py --acts all` rebuilds "
+                f"the snapshots.")
+            materialize_files(all_missions, target, workspace)
         selected = [target]
     elif args.acts == "all":
         selected = all_missions
@@ -162,8 +261,11 @@ def main() -> None:
         selected = [m for m in all_missions if m.act in acts]
 
     t0 = time.time()
+    full_campaign = selected == all_missions
     for mission in selected:
         play(mission, workspace, args.skip_negative)
+        if full_campaign:
+            save_snapshot(all_missions, mission, tmp)
 
     if not args.keep:
         docker_env.down()

@@ -78,7 +78,7 @@ explainer: |
     per host.
 
   Today's second module: **`service`** — `name:`, `state: started`, and
-  `enabled: yes` (start at boot — Gerald's step 6, the weekend-ruiner).
+  `enabled: true` (start at boot — Gerald's step 6, the weekend-ruiner).
   "Started" means *running now*; "enabled" means *survives a reboot*.
   They're independent axes and you almost always want both.
 
@@ -91,7 +91,7 @@ objectives:
 
 hints:
   - "Skeleton: `- hosts: web` / `become: true` / `tasks:` with two tasks. The apt module takes name, state and update_cache; the service module takes name, state, enabled. `ansible-doc apt` and `ansible-doc service` have copy-pasteable examples at the bottom."
-  - "If the run fails on 'Missing sudo password' you forgot become: true. If apt fails to find nginx you forgot update_cache: yes (fresh boxes have empty package lists). If YAML explodes, check indentation — tasks are a LIST, so each starts with a dash."
+  - "If the run fails on 'Missing sudo password' you forgot become: true. If apt fails to find nginx you forgot update_cache: true (fresh boxes have empty package lists). If YAML explodes, check indentation — tasks are a LIST, so each starts with a dash."
   - |
     The first task, complete — the service task follows the same pattern:
     ```yaml
@@ -104,7 +104,7 @@ hints:
           ansible.builtin.apt:
             name: nginx
             state: present
-            update_cache: yes
+            update_cache: true
     ```
 
 checks:
@@ -130,7 +130,7 @@ checks:
     type: service_enabled
     host: web01
     service: nginx
-    fail: "dana: nginx won't survive a reboot — enabled: yes is missing. This is the EXACT mistake that ruined Gerald's weekend. It's in the runbook. Step 6. With the shame note."
+    fail: "dana: nginx won't survive a reboot — enabled: true is missing. This is the EXACT mistake that ruined Gerald's weekend. It's in the runbook. Step 6. With the shame note."
   - id: nginx-serves
     desc: "web01 answers HTTP on port 80"
     type: http
@@ -157,13 +157,13 @@ solution: |
         ansible.builtin.apt:
           name: nginx
           state: present
-          update_cache: yes
+          update_cache: true
 
       - name: Ensure nginx is running and enabled
         ansible.builtin.service:
           name: nginx
           state: started
-          enabled: yes
+          enabled: true
   ```
 
   ```bash
@@ -176,7 +176,7 @@ solution: |
   (`state: started` is a fact, not an action), and step 6's weekend disaster
   is one YAML line. The playbook isn't a transcript of commands — it's a
   *description of a world*, and ansible-playbook is the thing that makes the
-  world match. Note `update_cache: yes` reports ok/changed based on cache
+  world match. Note `update_cache: true` reports ok/changed based on cache
   freshness, not packages — apt handles that correctly for idempotence.
 
 debrief: |
@@ -203,12 +203,12 @@ autoplay:
             ansible.builtin.apt:
               name: nginx
               state: present
-              update_cache: yes
+              update_cache: true
 
           - name: Ensure nginx is running and enabled
             ansible.builtin.service:
               name: nginx
               state: started
-              enabled: yes
+              enabled: true
   commands:
     - "ansible-playbook -i inventory.ini act2/webserver.yml"

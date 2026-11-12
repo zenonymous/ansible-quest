@@ -1,0 +1,19 @@
+# Known-good tool versions: the set the full 68-mission autoplay last passed
+# against (tests/e2e.sh all, 2026-11-12, Python 3.13 on Debian 13).
+#
+# setup.sh installs with these as pip constraints, because nothing else pins
+# the toolchain and ansible-lint / molecule change behaviour between releases
+# (see "Tooling drifts" in CLAUDE.md). To try newer releases instead:
+#
+#     QUEST_UNPINNED=1 ./setup.sh && tests/e2e.sh all
+#
+# and, if that passes, update this file from `pip freeze` in the quest venv.
+ansible==14.1.0
+ansible-core==2.21.1
+ansible-compat==26.6.0
+ansible-lint==26.6.0
+molecule==26.6.0
+molecule-plugins==26.7.8
+pytest-xdist==3.8.0
+PyYAML==6.0.3
+rich==15.0.0

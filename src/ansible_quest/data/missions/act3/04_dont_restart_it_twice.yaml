@@ -47,6 +47,7 @@ explainer: |
         ansible.builtin.copy:
           src: nimbus.conf
           dest: /etc/nginx/conf.d/nimbus.conf
+          mode: "0644"
           validate: "nginx -t -c /etc/nginx/nginx.conf"  # (see below)
         notify: Reload nginx        # ← by the handler's NAME
 
@@ -107,6 +108,7 @@ hints:
             server_tokens off;
             client_max_body_size 1m;
           dest: /etc/nginx/conf.d/nimbus.conf
+          mode: "0644"
         notify: Reload nginx
 
     handlers:
@@ -171,10 +173,10 @@ solution: |
     become: true
     tasks:
       - name: Nginx present
-        ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+        ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
 
       - name: Nginx running and enabled
-        ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+        ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
       - name: Nimbus tuning drop-in
         ansible.builtin.copy:
@@ -182,6 +184,7 @@ solution: |
             server_tokens off;
             client_max_body_size 1m;
           dest: /etc/nginx/conf.d/nimbus.conf
+          mode: "0644"
         notify: Reload nginx
 
     handlers:
@@ -230,10 +233,10 @@ autoplay:
         become: true
         tasks:
           - name: Nginx present
-            ansible.builtin.apt: {name: nginx, state: present, update_cache: yes}
+            ansible.builtin.apt: {name: nginx, state: present, update_cache: true}
 
           - name: Nginx running and enabled
-            ansible.builtin.service: {name: nginx, state: started, enabled: yes}
+            ansible.builtin.service: {name: nginx, state: started, enabled: true}
 
           - name: Nimbus tuning drop-in
             ansible.builtin.copy:
@@ -241,6 +244,7 @@ autoplay:
                 server_tokens off;
                 client_max_body_size 1m;
               dest: /etc/nginx/conf.d/nimbus.conf
+              mode: "0644"
             notify: Reload nginx
 
         handlers:

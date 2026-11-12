@@ -89,6 +89,7 @@ explainer: |
             host: {{ inventory_hostname }}
             error: {{ deploy_out.stdout }}
           dest: /var/log/nimbus/incident.log
+          mode: "0644"
       - name: Verify we still serve the OLD version   # containment, not repair
         ...
     always:
@@ -135,6 +136,7 @@ hints:
               host: {{ inventory_hostname }}
               error: {{ deploy_out.stdout }}
             dest: /var/log/nimbus/incident.log
+            mode: "0644"
         - name: Containment — still serving?
           ansible.builtin.service: {name: nginx, state: started}
       always:
@@ -142,6 +144,7 @@ hints:
           ansible.builtin.copy:
             content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
             dest: /opt/nimbus/last-deploy-attempt
+            mode: "0644"
     ```
 
 checks:
@@ -212,6 +215,7 @@ solution: |
                 host: {{ inventory_hostname }}
                 error: {{ deploy_out.stdout }}
               dest: /var/log/nimbus/incident.log
+              mode: "0644"
           - name: Containment — old version must keep serving
             ansible.builtin.service:
               name: nginx
@@ -221,6 +225,7 @@ solution: |
             ansible.builtin.copy:
               content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
               dest: /opt/nimbus/last-deploy-attempt
+              mode: "0644"
   ```
 
   **Commentary.** The recap line to frame: `web02: ok=… rescued=1 failed=0`.
@@ -273,6 +278,7 @@ autoplay:
                     host: {{ inventory_hostname }}
                     error: {{ deploy_out.stdout }}
                   dest: /var/log/nimbus/incident.log
+                  mode: "0644"
               - name: Containment — old version must keep serving
                 ansible.builtin.service:
                   name: nginx
@@ -282,5 +288,6 @@ autoplay:
                 ansible.builtin.copy:
                   content: "attempted v2.1.0 on {{ inventory_hostname }}\n"
                   dest: /opt/nimbus/last-deploy-attempt
+                  mode: "0644"
   commands:
     - "ansible-playbook site.yml"

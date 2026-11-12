@@ -46,8 +46,9 @@ The engine never changes to add a mission. Each file carries the story
 decorative `art` header, a
 human `solution`, and an **`autoplay`** block (`files:` + `commands:`) that is
 the executable reference solution `tests/autoplay.py` runs. `missions.py`
-loads and schema-validates all of these; `CHECK_TYPES` there is the source of
-truth for valid check types.
+loads and schema-validates all of these; `CHECK_REQUIRED` there is the source of
+truth for valid check types and the keys each one needs; `checks._HANDLERS`
+must have exactly one handler per entry.
 
 **The engine (`src/ansible_quest/`):**
 - `cli.py` — the `quest` command: `start brief check hint status map reset
@@ -92,16 +93,24 @@ ripple across the campaign, run `tests/e2e.sh all`.
 
 `autoplay.py --acts N` starts from an **empty** workspace — it plays only the
 selected acts, so a late act run that way has no `ansible.cfg` and no
-`inventory/` and every playbook silently targets no hosts. Only `--mission X`
-materializes prior missions' files. Use `--mission` (or `e2e.sh all`) to check
-anything past act 2.
+`inventory/` and every playbook silently targets no hosts. Use `--mission X`
+(or `e2e.sh all`) to check anything past act 2.
 
-`autoplay.py --mission X` materializes prior missions' **files** into a shared
-workspace but does **not** replay their **commands** (no `chmod +x` on the
-inventory script, no `ansible-galaxy install`, no vault setup). So a single
-mission that depends on a prior command's side effect only passes in a full
-`e2e.sh all` run — a standalone failure there is often the harness, not the
-mission. Prefer `e2e.sh all` as the arbiter for late-act missions.
+A full run (`autoplay.py --acts all`, which `e2e.sh all` does) saves a
+**snapshot** of the workspace after every mission under
+`~/.cache/ansible-quest/autoplay-snapshots/`. `--mission X` starts from the
+snapshot taken just before X, so it inherits what earlier missions *did*
+(`chmod +x` on the inventory script, `ansible-galaxy install`, vault setup),
+not just the files they wrote. A snapshot is keyed on every mission file up to
+that point: edit an earlier mission and later snapshots go stale. With no
+current snapshot, `--mission` falls back to materializing prior missions'
+**files** only and says so in its first log line — a standalone failure in
+that mode is often the harness, not the mission. `e2e.sh all` stays the
+arbiter, and is what rebuilds the snapshots.
+
+Autoplay refuses to start while your own campaign's fleet is running
+(container names and ports are global, so it would replace it); `--force`
+overrides.
 
 ## Environment gotchas (Debian 13 / Proxmox LXC)
 
@@ -158,10 +167,13 @@ README's Troubleshooting and mission-author sections.
    "heal"; act 9-04's first draft rendered an empty port and then failed its
    own positive check. Stage scenarios so a wrong playbook cannot destroy
    them, and order positive checks before negative ones.
-7. **Tooling drifts.** Nothing is version-pinned; ansible-lint and molecule
-   arrive at whatever pip resolves. Molecule ≥ 6 dropped auto-injection of
-   `ANSIBLE_ROLES_PATH`, so role scenarios must set it. Only `e2e.sh all`
-   catches this class.
+7. **Tooling drifts.** `pyproject.toml` only sets floors; `constraints.txt`
+   records the versions the full campaign last passed against and `setup.sh`
+   installs with it (falling back, loudly, if this Python can't satisfy it).
+   `QUEST_UNPINNED=1 ./setup.sh` takes whatever pip resolves — after which
+   only `e2e.sh all` tells you whether the campaign survived; if it did,
+   refresh `constraints.txt`. Molecule ≥ 6 dropped auto-injection of
+   `ANSIBLE_ROLES_PATH`, so role scenarios must set it.
 
 ## Conventions
 
