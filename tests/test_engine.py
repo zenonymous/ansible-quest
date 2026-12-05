@@ -209,6 +209,106 @@ def test_local_command_timeout_kills_the_whole_tree(tmp_path):
     assert not marker.exists(), "background child outlived the timeout"
 
 
+def test_local_command_timeout_does_not_hang_on_an_escaped_daemon(tmp_path):
+    """A child that setsid's out of the group survives the kill and keeps the
+    output pipes open; the timeout must still return."""
+    import time
+    t0 = time.time()
+    result = checks.run_check(
+        {"id": "x", "desc": "d", "type": "local_command", "fail": "f", "timeout": 1,
+         "cmd": "setsid sleep 30 & sleep 30", "expect": {"rc": 0}},
+        _mission_stub(), tmp_path)
+    assert not result.passed and "timed out" in result.detail
+    assert time.time() - t0 < 15
+
+
+def test_sigterm_during_a_check_kills_its_tree(tmp_path):
+    """The command runs in its own session, out of reach of the terminal's
+    SIGHUP — so quest must take the tree down itself when it is terminated."""
+    import signal
+    import subprocess
+    import textwrap
+    import time
+    marker = tmp_path / "survivor"
+    started = tmp_path / "started"
+    driver = tmp_path / "driver.py"
+    driver.write_text(textwrap.dedent(f"""
+        import sys
+        sys.path.insert(0, {str(Path(__file__).parent.parent / "src")!r})
+        from pathlib import Path
+        from ansible_quest import checks
+        checks._local_run("touch {started}; (sleep 3; touch {marker}) & sleep 30",
+                          Path({str(tmp_path)!r}), timeout=60)
+    """))
+    proc = subprocess.Popen([sys.executable, str(driver)])
+    deadline = time.time() + 10
+    while not started.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert started.exists()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(timeout=10) == -signal.SIGTERM, "quest must still die of the signal"
+    time.sleep(3.5)
+    assert not marker.exists(), "check's child outlived quest being terminated"
+
+
+# ---------------------------------------------------------------- fleet ownership
+
+def _fake_docker_ps(monkeypatch, lines: list[str], rc: int = 0):
+    import subprocess
+
+    def fake_run(cmd, timeout=180, check=True):
+        if check and rc:
+            raise docker_env.DockerError("command failed: permission denied")
+        # answer in as many columns as the caller's --format asks for
+        width = cmd[cmd.index("--format") + 1].count("\t") + 1
+        out = "\n".join("\t".join(line.split("\t")[:width]) for line in lines)
+        return subprocess.CompletedProcess(cmd, rc, out + "\n", "")
+    monkeypatch.setattr(docker_env, "_run", fake_run)
+
+
+def test_running_fleet_reports_owners_and_unlabelled_containers(monkeypatch):
+    _fake_docker_ps(monkeypatch, ["web01\trunning\t/a", "web02\trunning\t",
+                                  "db01\texited\t/a"])
+    assert docker_env.running_fleet() == {"web01": "/a", "web02": ""}
+    assert docker_env.running_hosts(home=Path("/a")) == {"web01"}
+    assert docker_env.running_hosts(home=Path("/a"), legacy=True) == {"web01", "web02"}
+
+
+def test_docker_failure_is_not_an_empty_fleet(monkeypatch):
+    """An empty answer makes callers rebuild; 'could not ask' must not look like it."""
+    _fake_docker_ps(monkeypatch, [], rc=1)
+    with pytest.raises(docker_env.DockerError):
+        docker_env.running_fleet()
+
+
+def _env_state(mission_id: str) -> State:
+    s = State.load()
+    s.current = s.env_mission = mission_id
+    s.save()
+    return s
+
+
+def test_ensure_env_does_not_adopt_another_homes_fleet(monkeypatch):
+    """A solved autoplay fleet under the same names must never be graded."""
+    from ansible_quest import cli
+    m = missions.load_all()[0]
+    other = [f"{h}\trunning\t/tmp/quest-autoplay-x/home/.ansible-quest" for h in m.hosts]
+    _fake_docker_ps(monkeypatch, other)
+    provisioned = []
+    monkeypatch.setattr(cli, "_provision", lambda mission, state: provisioned.append(mission.id))
+    cli._ensure_env(m, _env_state(m.id))
+    assert provisioned == [m.id]
+
+
+def test_ensure_env_keeps_own_and_pre_label_fleets(monkeypatch):
+    from ansible_quest import cli
+    m = missions.load_all()[0]
+    monkeypatch.setattr(cli, "_provision", lambda *a: pytest.fail("rebuilt a live fleet"))
+    for owner in (str(config.quest_home()), ""):
+        _fake_docker_ps(monkeypatch, [f"{h}\trunning\t{owner}" for h in m.hosts])
+        cli._ensure_env(m, _env_state(m.id))
+
+
 # ---------------------------------------------------------------- cli
 
 def _quest(monkeypatch, capsys, *argv):
@@ -232,6 +332,15 @@ def test_corrupt_state_is_an_error_not_a_traceback(monkeypatch, capsys):
     path = config.state_file()
     path.parent.mkdir(parents=True)
     path.write_text("{ not json")
+    code, out = _quest(monkeypatch, capsys, "status")
+    assert code == 2 and "state.json" in out.replace("\n", "")
+
+
+@pytest.mark.parametrize("body", ["[]", "null", "42"])
+def test_non_object_state_is_an_error_not_a_traceback(monkeypatch, capsys, body):
+    path = config.state_file()
+    path.parent.mkdir(parents=True)
+    path.write_text(body)
     code, out = _quest(monkeypatch, capsys, "status")
     assert code == 2 and "state.json" in out.replace("\n", "")
 
@@ -300,3 +409,27 @@ def test_snapshot_is_refused_when_missing_or_stale(tmp_path, monkeypatch):
     ap.save_snapshot(ms, ms[2], _run_tree(tmp_path / "run1"))
     (ap.SNAPSHOTS / ms[2].id / "key").write_text("built from older mission files")
     assert not ap.restore_snapshot(ms, ms[2], new)
+
+
+def test_snapshot_goes_stale_when_the_toolchain_moves(tmp_path, monkeypatch):
+    from importlib import metadata
+    ap = _autoplay(tmp_path, monkeypatch)
+    ms = missions.load_all()
+    ap.save_snapshot(ms, ms[2], _run_tree(tmp_path / "run1"))
+    real = metadata.version
+    monkeypatch.setattr(metadata, "version",
+                        lambda d: "99.0" if d == "ansible-core" else real(d))
+    assert not ap.restore_snapshot(ms, ms[2], _run_tree(tmp_path / "run2"))
+
+
+def test_snapshot_path_rewrite_leaves_other_bytes_alone(tmp_path, monkeypatch):
+    ap = _autoplay(tmp_path, monkeypatch)
+    ms = missions.load_all()
+    old = _run_tree(tmp_path / "run1")
+    body = f"path: {old}/x\r\ncaf\xe9\r\n".encode("latin-1")   # CRLF, not UTF-8
+    (old / "nimbus" / "win.txt").write_bytes(body)
+    ap.save_snapshot(ms, ms[2], old)
+    new = _run_tree(tmp_path / "run2")
+    assert ap.restore_snapshot(ms, ms[2], new)
+    assert (new / "nimbus" / "win.txt").read_bytes() == \
+        body.replace(str(old).encode(), str(new).encode())

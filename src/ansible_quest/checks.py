@@ -14,12 +14,14 @@ like a senior engineer's review, not a boolean.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
 import signal
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,22 +63,76 @@ def _local_run(cmd: str, workspace: Path, timeout: int = 120) -> subprocess.Comp
     # Killing only the shell orphans whatever it started: a timed-out
     # ansible-playbook (or molecule run) would carry on changing the fleet
     # underneath the checks that come after it.
+    #
+    # Its own session also means the terminal's SIGHUP no longer reaches it,
+    # so while it runs, SIGTERM/SIGHUP to `quest` are turned into an exception
+    # that takes the same kill-the-group path as a timeout or Ctrl-C.
     proc = subprocess.Popen(
         cmd, shell=True, cwd=workspace, env=_local_env(),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except BaseException:  # timeout, or Ctrl-C during a long playbook run
+    with _signals_raise():
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
-        raise
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:  # timeout, Ctrl-C, terminal closed, SIGTERM
+            _kill_tree(proc)
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+class _Terminated(BaseException):
+    """SIGTERM/SIGHUP arrived while a check's command was running."""
+
+    def __init__(self, signum: int):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def _signals_raise():
+    """While active, SIGTERM/SIGHUP raise _Terminated; on the way out the
+    signal is re-delivered under the old handler, so `quest` still dies of it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # handlers can only be installed from the main thread
+        return
+    # a signal already ignored (quest run under nohup) stays ignored
+    sigs = [s for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None))
+            if s and signal.getsignal(s) is not signal.SIG_IGN]
+
+    def handler(signum, frame):
+        raise _Terminated(signum)
+
+    old = {s: signal.signal(s, handler) for s in sigs}
+    try:
+        yield
+    except _Terminated as e:
+        for s, h in old.items():
+            signal.signal(s, h)
+        old = {}
+        os.kill(os.getpid(), e.signum)
+        raise SystemExit(128 + e.signum)  # reached only if the old handler returned
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # Drain with a deadline: a descendant that left the process group (setsid,
+    # a daemonising tool, `ssh -f`) survives the kill and can hold our pipes
+    # open forever, which would turn a timeout back into a hang.
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe:
+                pipe.close()
+        proc.wait()
 
 
 def _snip(text: str, limit: int = 400) -> str:

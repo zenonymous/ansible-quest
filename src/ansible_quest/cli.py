@@ -109,10 +109,18 @@ def _ensure_env(mission: Mission, state: State) -> None:
     """Make sure the running fleet belongs to `mission` — without silently
     wiping containers the learner has already been working on."""
     try:
-        running = docker_env.running_hosts()
+        fleet = docker_env.running_fleet()
     except docker_env.DockerError as e:
         ui.error(f"cannot talk to Docker: {e}")
         sys.exit(1)
+    # Only our own containers count. Names are global, so a fleet another
+    # QUEST_HOME (an autoplay run) left up looks identical — and its servers
+    # have the reference solution applied, so checking them would pass the
+    # mission for the learner. Unlabelled containers predate the owner label
+    # and can only be ours: autoplay always labels its fleets.
+    mine = {"", str(config.quest_home())}
+    running = {h for h, owner in fleet.items() if owner in mine}
+    foreign = set(fleet) - running
     if state.env_mission == mission.id and running >= set(mission.hosts):
         return
     if state.env_mission == mission.id and running:
@@ -120,7 +128,11 @@ def _ensure_env(mission: Mission, state: State) -> None:
             f"some fleet containers are gone (running: {sorted(running) or 'none'}, "
             f"needed: {mission.hosts}). Run `quest reset` to rebuild this mission's fleet.")
         sys.exit(1)
-    if state.env_mission == mission.id and mission.hosts:
+    if state.env_mission == mission.id and foreign:
+        ui.info("[yellow]The running fleet belongs to another QUEST_HOME (an autoplay "
+                "run?), not to your campaign. Rebuilding yours from scratch — changes "
+                "you had made on your servers are gone; your workspace is untouched.[/]")
+    elif state.env_mission == mission.id and mission.hosts:
         # Nothing is running at all — typically the machine was rebooted. The
         # rebuild is the right move, but say so: anything already done on the
         # old containers is gone, and a silent wipe looks like a broken check.

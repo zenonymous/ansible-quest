@@ -27,6 +27,8 @@ class State:
         if not path.exists():
             return cls(workspace=str(config.default_workspace()))
         data = json.loads(path.read_text())
+        if not isinstance(data, dict):
+            raise ValueError(f"expected a JSON object, found {type(data).__name__}")
         return cls(
             current=data.get("current"),
             completed=data.get("completed", {}),

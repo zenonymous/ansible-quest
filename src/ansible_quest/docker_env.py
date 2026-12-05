@@ -156,20 +156,33 @@ def down() -> None:
         _run(["docker", "rm", "-f", *stale], timeout=120, check=False)
 
 
-def running_hosts(home: Path | None = None) -> set[str]:
-    """Hosts with a running container; with `home`, only that QUEST_HOME's."""
-    owner = ["--filter", f"label=quest.home={home}"] if home else []
+def running_fleet() -> dict[str, str]:
+    """Running quest hosts -> the QUEST_HOME that owns each ('' when the
+    container predates the quest.home label). Raises DockerError if Docker
+    cannot be asked: an empty answer must mean "nothing running", never
+    "could not look" — callers rebuild fleets on an empty answer."""
     proc = _run(
-        ["docker", "ps", "--filter", "label=quest.managed=true", *owner,
-         "--format", "{{.Label \"quest.host\"}}\t{{.State}}"],
-        timeout=30, check=False,
+        ["docker", "ps", "--filter", "label=quest.managed=true", "--format",
+         "{{.Label \"quest.host\"}}\t{{.State}}\t{{.Label \"quest.home\"}}"],
+        timeout=30,
     )
-    hosts = set()
+    fleet = {}
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
-        if len(parts) == 2 and parts[1] == "running":
-            hosts.add(parts[0])
-    return hosts
+        if len(parts) == 3 and parts[1] == "running" and parts[0]:
+            fleet[parts[0]] = parts[2]
+    return fleet
+
+
+def running_hosts(home: Path | None = None, legacy: bool = False) -> set[str]:
+    """Hosts with a running container. With `home`, only that QUEST_HOME's —
+    plus, with `legacy`, containers with no owner label at all (a fleet built
+    before the label existed; autoplay always labels its own)."""
+    fleet = running_fleet()
+    if home is None:
+        return set(fleet)
+    owners = {str(home)} | ({""} if legacy else set())
+    return {h for h, owner in fleet.items() if owner in owners}
 
 
 def _wait_ready(host: str, timeout: int = 90) -> None:

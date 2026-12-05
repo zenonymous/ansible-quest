@@ -71,10 +71,30 @@ def _snapshot_skip(directory: str, names: list[str]) -> set[str]:
     return skip
 
 
+# Inputs besides the mission files that shape what a mission leaves behind:
+# the host registry (ports baked into inventories), the image the fleet runs,
+# and the pinned toolchain (galaxy/molecule/ansible-test output).
+_KEY_FILES = ("src/ansible_quest/data/hosts.yaml", "docker/Dockerfile.base",
+              "docker/apt-99-nimbus-nginx", "constraints.txt")
+_KEY_TOOLS = ("ansible-core", "ansible-lint", "molecule")
+
+
 def _campaign_key(all_missions, upto) -> str:
-    """Fingerprint of every mission file up to and including `upto` — a
-    snapshot is only as good as the missions that produced it."""
+    """Fingerprint of everything that produced a snapshot: the environment
+    files, the installed tool versions, and every mission file up to and
+    including `upto` — a snapshot is only as good as what built it."""
+    from importlib import metadata
     digest = hashlib.sha256()
+    for rel in _KEY_FILES:
+        path = REPO / rel
+        digest.update(rel.encode() + b"\0")
+        digest.update(path.read_bytes() if path.exists() else b"<missing>")
+    for dist in _KEY_TOOLS:
+        try:
+            version = metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            version = "<none>"
+        digest.update(f"{dist}=={version}\0".encode())
     for m in all_missions:
         digest.update(m.path.read_bytes())
         if m.id == upto.id:
@@ -100,19 +120,22 @@ def restore_snapshot(all_missions, before, tmp: Path) -> bool:
     key = src / "key"
     if not key.exists() or key.read_text() != _campaign_key(all_missions, before):
         return False
-    origin = (src / "origin").read_text()
+    origin = (src / "origin").read_text().encode()
+    new = str(tmp).encode()
     for part in ("home", "nimbus"):
         shutil.copytree(src / part, tmp / part, symlinks=True, dirs_exist_ok=True)
-        # anything that recorded the old run's absolute path must follow the move
+        # anything that recorded the old run's absolute path must follow the
+        # move. Bytes, not text: a decode/encode round trip would also rewrite
+        # line endings and anything the locale cannot represent.
         for path in (tmp / part).rglob("*"):
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
                 continue
             try:
-                text = path.read_text()
-            except (UnicodeDecodeError, OSError):
+                data = path.read_bytes()
+            except OSError:
                 continue
-            if origin in text:
-                path.write_text(text.replace(origin, str(tmp)))
+            if origin in data:
+                path.write_bytes(data.replace(origin, new))
     return True
 
 
@@ -231,7 +254,13 @@ def main() -> None:
         die("base image missing — run ./setup.sh first")
     # Container names and ports are global, so the first provision below tears
     # down whatever fleet is running — including one somebody is mid-mission on.
-    mine = docker_env.running_hosts(home=REAL_QUEST_HOME)
+    # A container without an owner label was built before the label existed —
+    # by `quest`, since autoplay always labels — so it is the learner's too.
+    try:
+        mine = docker_env.running_hosts(home=REAL_QUEST_HOME, legacy=True)
+    except docker_env.DockerError as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        die(f"cannot list running containers: {e}")
     if mine and not args.force:
         shutil.rmtree(tmp, ignore_errors=True)
         die(f"your own campaign's fleet is running ({', '.join(sorted(mine))}) and "
