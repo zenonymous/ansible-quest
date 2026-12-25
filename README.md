@@ -62,6 +62,8 @@ it before anything else depends on it.
 ## Install
 
 ```bash
+git clone https://github.com/zenonymous/ansible-quest.git
+cd ansible-quest
 ./setup.sh
 ```
 
@@ -286,3 +288,11 @@ docs/campaign-map-prompt.md  the brief the chart is drawn from, for regenerating
 
 The chart draws one landmark per mission, so re-run `python tools/make_artwork.py`
 after adding or removing one.
+
+## License
+
+Copyright (C) 2026 zenonymous
+
+Ansible Quest is free software: you can redistribute it and/or modify it under
+the terms of version 3 of the GNU General Public License, as published by the
+Free Software Foundation. It comes with no warranty. See [LICENSE](LICENSE).
