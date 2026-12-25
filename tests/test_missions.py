@@ -277,6 +277,17 @@ def test_convention_check_actually_sees_tasks():
     ({"type": "dynamic_file_contains", "host": "web01", "path": "/x",
       "pairs": [{"shell": "hostname"}]}, "shell: and template:"),
     ({"type": "pkg", "pkg": "nginx", "hosts": "web01"}, "must be a list"),
+    # checks that would load, run, and never be able to fail
+    ({"type": "command", "host": "web01", "cmd": "false"}, "needs expect:"),
+    ({"type": "command", "host": "web01", "cmd": "false",
+      "expect": {"stdout_contain": "x"}}, "unknown expect keys"),
+    ({"type": "local_command", "cmd": "false", "expect": {}}, "non-empty mapping"),
+    ({"type": "local_command", "cmd": "false", "expect": {"stdout_regex": ""}}, "is empty"),
+    ({"type": "http", "host": "web01"}, "needs status:"),
+    ({"type": "file_stat", "host": "web01", "path": "/x"}, "needs mode:"),
+    ({"type": "user", "host": "web01", "user": "sam", "shel": "/bin/sh"}, "unknown keys"),
+    ({"type": "local_file_contains", "path": "x", "pattern": "("}, "bad regex"),
+    ({"type": "local_file_contains", "path": "x", "patterns": "abc"}, "must be a list"),
 ])
 def test_check_missing_its_required_keys_is_rejected(tmp_path, broken, complaint):
     import yaml

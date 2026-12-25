@@ -5,6 +5,7 @@ by tests/e2e.sh on a machine with Docker.
 """
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -307,6 +308,41 @@ def test_ensure_env_keeps_own_and_pre_label_fleets(monkeypatch):
     for owner in (str(config.quest_home()), ""):
         _fake_docker_ps(monkeypatch, [f"{h}\trunning\t{owner}" for h in m.hosts])
         cli._ensure_env(m, _env_state(m.id))
+
+
+def test_failed_provision_disowns_the_half_built_fleet(monkeypatch):
+    """Containers up + setup failed must be rebuilt, never graded."""
+    from ansible_quest import cli
+    m = missions.load_all()[0]
+    state = _env_state(m.id)
+
+    def broken(*a, **k):
+        raise docker_env.DockerError("mission setup failed")
+    monkeypatch.setattr(docker_env, "provision", broken)
+    with pytest.raises(SystemExit):
+        cli._provision(m, state)
+
+    _fake_docker_ps(monkeypatch, [f"{h}\trunning\t{config.quest_home()}" for h in m.hosts])
+    rebuilt = []
+    monkeypatch.setattr(docker_env, "provision", lambda mission, *a, **k: rebuilt.append(mission.id))
+    state = State.load()
+    cli._ensure_env(m, state)
+    assert rebuilt == [m.id]
+    assert State.load().env_mission == m.id
+
+
+def test_expect_means_the_same_locally_and_remotely(tmp_path, monkeypatch):
+    """One host's recap line must not satisfy a pattern about another's."""
+    recap = "web01 : ok=1 failed=0\nweb02 : ok=1 failed=1\n"
+    monkeypatch.setattr(docker_env, "docker_exec", lambda *a, **k:
+                        subprocess.CompletedProcess(a, 0, recap, ""))
+    (tmp_path / "recap").write_text(recap)
+    m = _mission_stub()
+    for where in ({"type": "command", "host": "web01"}, {"type": "local_command"}):
+        for host, want in (("web01", False), ("web02", True)):
+            check = {"id": "x", "desc": "d", "fail": "f", "cmd": "cat recap", **where,
+                     "expect": {"rc": 0, "stdout_regex": f"{host} : ok=1.*failed=1"}}
+            assert checks.run_check(check, m, tmp_path).passed is want, (where, host)
 
 
 # ---------------------------------------------------------------- cli

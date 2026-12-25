@@ -6,6 +6,7 @@ The engine never needs code changes to add or tweak a mission.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,10 +34,10 @@ CHECK_REQUIRED: dict[str, tuple] = {
     "file_absent": ("path",),
     "file_contains": ("path", ("pattern", "patterns")),
     "file_not_contains": ("path", ("pattern", "patterns")),
-    "file_stat": ("path",),
+    "file_stat": ("path", ("mode", "owner", "group")),
     "port": ("port",),
-    "http": (),
-    "command": ("cmd",),
+    "http": (("status", "contains", "header_regex", "header_not_regex"),),
+    "command": ("cmd", "expect"),
     "dynamic_file_contains": ("path", "pairs"),
     # state / process on the control node (run in the learner's workspace)
     "local_file_exists": ("path",),
@@ -50,6 +51,21 @@ CHECK_REQUIRED: dict[str, tuple] = {
 
 CHECK_TYPES = set(CHECK_REQUIRED)
 
+# Further keys a validator reads. Anything outside required + optional is
+# rejected: validators ignore keys they don't know, so a typo would silently
+# drop the assertion it was meant to make and the check could never fail.
+CHECK_OPTIONAL: dict[str, set[str]] = {
+    "user": {"shell"},
+    "http": {"url"},
+    "command": {"timeout", "user"},
+    "local_command": {"expect", "timeout"},
+    "workspace_scan_absent": {"exclude"},
+    "ansible_ping": {"inventory", "pattern"},
+    "playbook_idempotent": {"inventory", "extra_args", "timeout"},
+}
+COMMON_KEYS = {"id", "desc", "type", "fail"}
+EXPECT_KEYS = {"rc", "stdout_contains", "stdout_regex", "stdout_not_regex"}
+
 # checks that address a managed host and therefore need host/hosts
 HOST_CHECKS = {
     "pkg", "service_active", "service_enabled", "user", "user_in_group",
@@ -60,6 +76,45 @@ HOST_CHECKS = {
 
 class MissionError(Exception):
     pass
+
+
+def _allowed_keys(ctype: str) -> set[str]:
+    keys = COMMON_KEYS | CHECK_OPTIONAL.get(ctype, set())
+    for need in CHECK_REQUIRED[ctype]:
+        keys |= set(need) if isinstance(need, tuple) else {need}
+    return keys | ({"host", "hosts"} if ctype in HOST_CHECKS else set())
+
+
+def _validate_assertions(c: dict, where: str) -> None:
+    """Reject a check that loads but cannot do its job: misspelled keys, an
+    `expect:` that expects nothing, a regex that does not compile."""
+    unknown = set(c) - _allowed_keys(c["type"])
+    if unknown:
+        raise MissionError(f"{where}: unknown keys {sorted(unknown)}")
+    expect = c.get("expect", {})
+    if "expect" in c:
+        if not isinstance(expect, dict) or not expect:
+            raise MissionError(f"{where}: expect: must be a non-empty mapping")
+        if set(expect) - EXPECT_KEYS:
+            raise MissionError(
+                f"{where}: unknown expect keys {sorted(set(expect) - EXPECT_KEYS)}")
+        for key, value in expect.items():
+            if value in (None, "", []):
+                raise MissionError(f"{where}: expect.{key} is empty")
+    if "patterns" in c and not isinstance(c["patterns"], list):
+        raise MissionError(f"{where}: patterns: must be a list (use pattern: for one)")
+    regexes = [*c.get("patterns", []), expect.get("stdout_regex"),
+               expect.get("stdout_not_regex"), c.get("header_regex"),
+               c.get("header_not_regex"), c.get("contains")]
+    if c["type"] != "ansible_ping":  # there, pattern: is an Ansible host pattern
+        regexes.append(c.get("pattern"))
+    for regex in regexes:
+        if regex is None:
+            continue
+        try:
+            re.compile(regex)
+        except (re.error, TypeError) as e:
+            raise MissionError(f"{where}: bad regex {regex!r}: {e}") from e
 
 
 @dataclass
@@ -120,6 +175,7 @@ def _validate(data: dict, path: Path) -> None:
                 raise MissionError(
                     f"{path}: check {c['id']} ({c['type']}): needs "
                     + " or ".join(f"{o}:" for o in options))
+        _validate_assertions(c, f"{path}: check {c['id']} ({c['type']})")
         if c["type"] == "dynamic_file_contains":
             for pair in c["pairs"]:
                 if not isinstance(pair, dict) or not {"shell", "template"} <= set(pair):

@@ -48,7 +48,9 @@ human `solution`, and an **`autoplay`** block (`files:` + `commands:`) that is
 the executable reference solution `tests/autoplay.py` runs. `missions.py`
 loads and schema-validates all of these; `CHECK_REQUIRED` there is the source of
 truth for valid check types and the keys each one needs; `checks._HANDLERS`
-must have exactly one handler per entry.
+must have exactly one handler per entry. Keys a validator reads but does not
+require go in `CHECK_OPTIONAL` — any other key is rejected, so a typo cannot
+silently drop an assertion.
 
 **The engine (`src/ansible_quest/`):**
 - `cli.py` — the `quest` command: `start brief check hint status map reset

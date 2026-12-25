@@ -96,6 +96,11 @@ def _require_started(state: State) -> None:
 
 
 def _provision(mission: Mission, state: State) -> None:
+    # Disown the fleet until it is completely built. If setup fails (or is
+    # interrupted) halfway, the containers are up but the scenario is not
+    # staged; still claiming them would let `quest check` grade that wreck.
+    state.env_mission = None
+    state.save()
     try:
         docker_env.provision(mission, state.workspace_path, on_progress=ui.progress)
     except docker_env.DockerError as e:

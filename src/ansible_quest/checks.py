@@ -308,25 +308,30 @@ def _check_http(check: dict, mission: Mission) -> tuple[bool, str]:
     return _per_host(check, mission, fn)
 
 
-def _check_command(check: dict, mission: Mission) -> tuple[bool, str]:
-    expect = check.get("expect", {})
+def _check_expect(expect: dict, cmd: str, proc: subprocess.CompletedProcess) -> tuple[bool, str]:
+    """Compare a finished command with its check's `expect:` block. Regexes are
+    line-oriented (re.M, no re.S): `.` must not cross a newline, or a pattern
+    about one host's PLAY RECAP line could be satisfied by another host's."""
+    out = proc.stdout
+    if "rc" in expect and proc.returncode != expect["rc"]:
+        return False, (f"`{cmd}` exited {proc.returncode}, expected {expect['rc']}\n"
+                       f"{_snip(proc.stdout + proc.stderr)}")
+    for needle in _as_list(expect.get("stdout_contains") or []):
+        if needle not in out:
+            return False, f"output missing {needle!r} (got: {_snip(out)!r})"
+    if expect.get("stdout_regex") and not re.search(expect["stdout_regex"], out, re.M):
+        return False, f"output does not match /{expect['stdout_regex']}/ (got: {_snip(out)!r})"
+    if expect.get("stdout_not_regex") and re.search(expect["stdout_not_regex"], out, re.M):
+        return False, f"output matches /{expect['stdout_not_regex']}/ but must not"
+    return True, ""
 
+
+def _check_command(check: dict, mission: Mission) -> tuple[bool, str]:
     def fn(host):
         proc = docker_env.docker_exec(
             host, check["cmd"], timeout=check.get("timeout", 60),
             user=check.get("user", "root"))
-        out = proc.stdout
-        if "rc" in expect and proc.returncode != expect["rc"]:
-            return False, (f"`{check['cmd']}` exited {proc.returncode}, expected "
-                           f"{expect['rc']} (stderr: {_snip(proc.stderr, 150)!r})")
-        for needle in _as_list(expect.get("stdout_contains") or []):
-            if needle not in out:
-                return False, f"output missing {needle!r} (got: {_snip(out, 200)!r})"
-        if expect.get("stdout_regex") and not re.search(expect["stdout_regex"], out, re.M):
-            return False, f"output does not match /{expect['stdout_regex']}/ (got: {_snip(out, 200)!r})"
-        if expect.get("stdout_not_regex") and re.search(expect["stdout_not_regex"], out, re.M):
-            return False, f"output matches /{expect['stdout_not_regex']}/ but must not"
-        return True, ""
+        return _check_expect(check["expect"], check["cmd"], proc)
     return _per_host(check, mission, fn)
 
 
@@ -373,19 +378,7 @@ def _check_local_file_contains(check: dict, workspace: Path) -> tuple[bool, str]
 
 def _check_local_command(check: dict, workspace: Path) -> tuple[bool, str]:
     proc = _local_run(check["cmd"], workspace, timeout=check.get("timeout", 300))
-    expect = check.get("expect", {"rc": 0})
-    out = proc.stdout
-    if "rc" in expect and proc.returncode != expect["rc"]:
-        return False, (f"`{check['cmd']}` exited {proc.returncode}, expected {expect['rc']}\n"
-                       f"{_snip(proc.stdout + proc.stderr)}")
-    for needle in _as_list(expect.get("stdout_contains") or []):
-        if needle not in out:
-            return False, f"output missing {needle!r} (got: {_snip(out)!r})"
-    if expect.get("stdout_regex") and not re.search(expect["stdout_regex"], out, re.M | re.S):
-        return False, f"output does not match /{expect['stdout_regex']}/ (got: {_snip(out)!r})"
-    if expect.get("stdout_not_regex") and re.search(expect["stdout_not_regex"], out, re.M):
-        return False, f"output matches /{expect['stdout_not_regex']}/ but must not"
-    return True, ""
+    return _check_expect(check.get("expect", {"rc": 0}), check["cmd"], proc)
 
 
 def _check_workspace_scan_absent(check: dict, workspace: Path) -> tuple[bool, str]:
