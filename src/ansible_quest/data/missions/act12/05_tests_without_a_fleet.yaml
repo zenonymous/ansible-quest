@@ -50,8 +50,13 @@ explainer: |
 
   ```bash
   cd collections/ansible_collections/nimbus/infra
-  ansible-test units --python 3.13
+  ansible-test units --target-python default
   ```
+
+  `--target-python default` means the Python that Ansible itself runs on,
+  which is the one that has pytest installed. Leave it out and ansible-test
+  tries every version the collection supports, and fails on the first one it
+  finds without pytest.
 
   **Import through the collection path.** Your plugin is a module inside the
   `ansible_collections` namespace, so that's how a test reaches it:
@@ -105,12 +110,12 @@ objectives:
   - "`tests/unit/plugins/filter/test_to_ini.py`: assert the output is sorted by key, and that a non-mapping raises `AnsibleFilterError`"
   - "`tests/unit/plugins/filter/test_bytes_human.py`: assert `5242880` renders `5.0 MiB`, and that an enormous value still returns a **string** — the act 11 bug, pinned down"
   - "Import the plugins through `ansible_collections.nimbus.infra.plugins.…`"
-  - "`ansible-test units --python 3.13`, run from the collection root, passes with at least five tests"
+  - "`ansible-test units --target-python default`, run from the collection root, passes with at least five tests"
   - "The suite must genuinely fail if `to_ini` stops sorting — tests that can't fail aren't tests"
   - "`ansible-test sanity` stays green, including on the new test files"
 
 hints:
-  - "Create `tests/unit/plugins/filter/` inside the collection and run `ansible-test units --python 3.13` from the collection root. It runs pytest for you — no configuration needed, but it does need `pytest-xdist` installed, which `setup.sh` now handles."
+  - "Create `tests/unit/plugins/filter/` inside the collection and run `ansible-test units --target-python default` from the collection root. It runs pytest for you — no configuration needed, but it does need `pytest-xdist` installed, which `setup.sh` now handles."
   - "If the import fails, use the full path — `from ansible_collections.nimbus.infra.plugins.filter.to_ini import to_ini` — and check you're running from the collection root. Use `pytest.raises(AnsibleFilterError)` for the error-path test. For the huge-value case, `1024 ** 6` is a good number: it's past the last unit in your table, which is exactly where the old bug lived."
   - |
     The test that would have caught it:
@@ -124,14 +129,14 @@ checks:
   - id: units-pass
     desc: "ansible-test units is green"
     type: local_command
-    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13"
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --target-python default"
     timeout: 900
     expect: {rc: 0}
-    fail: "dana: `ansible-test units --python 3.13` doesn't pass from the collection root. If it aborts complaining about `-n`, pytest-xdist is missing — re-run ./setup.sh. If the import fails, the path is ansible_collections.nimbus.infra.plugins.filter.<name>."
+    fail: "dana: `ansible-test units --target-python default` doesn't pass from the collection root. If it aborts complaining about `-n`, pytest-xdist is missing — re-run ./setup.sh. If the import fails, the path is ansible_collections.nimbus.infra.plugins.filter.<name>."
   - id: enough-tests-to-mean-something
     desc: "the suite has real coverage, not one token test"
     type: local_command
-    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13 2>&1 | grep -qE '([5-9]|[1-9][0-9]+) passed'"
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --target-python default 2>&1 | grep -qE '([5-9]|[1-9][0-9]+) passed'"
     timeout: 900
     expect: {rc: 0}
     fail: "carol: at least five tests, please — sorted output, the error path, the 5 MiB case, the enormous-value case, and whatever else you thought of. One test per plugin is a gesture, not a suite."
@@ -155,7 +160,7 @@ checks:
       assert 'sorted(mapping)' in s, 'expected sorted(mapping) in to_ini'
       p.write_text(s.replace('sorted(mapping)', 'list(mapping)'))
       EOF
-      ! ansible-test units --python 3.13 >/dev/null 2>&1
+      ! ansible-test units --target-python default >/dev/null 2>&1
     timeout: 900
     expect: {rc: 0}
     fail: "dana: I removed the `sorted()` from to_ini and your test suite stayed green. That means nothing in it asserts the ordering — which was the whole reason the filter exists. A test that passes whatever the code does is decoration."
@@ -188,7 +193,7 @@ solution: |
 
   ```bash
   cd collections/ansible_collections/nimbus/infra
-  ansible-test units --python 3.13
+  ansible-test units --target-python default
   ```
 
   **Commentary.** Look at the enormous-value test. It asserts that a
@@ -294,4 +299,4 @@ autoplay:
           with pytest.raises(AnsibleFilterError):
               bytes_human("banana")
   commands:
-    - "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13"
+    - "cd collections/ansible_collections/nimbus/infra && ansible-test units --target-python default"

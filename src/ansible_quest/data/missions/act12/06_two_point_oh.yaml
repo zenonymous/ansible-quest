@@ -186,7 +186,7 @@ checks:
   - id: units-and-sanity-green
     desc: "the shipped collection passes units and sanity"
     type: local_command
-    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --python 3.13 && ansible-test sanity --test pep8 --test yamllint"
+    cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --target-python default && ansible-test sanity --test pep8 --test yamllint"
     timeout: 900
     expect: {rc: 0}
     fail: "carol: units or sanity fails on the collection we're publishing. Both were green in act 12-05; if the retirement stub broke one, it's the stub that needs fixing, not the gate that needs skipping."
@@ -241,7 +241,7 @@ solution: |
 
   ```bash
   cd collections/ansible_collections/nimbus/infra
-  ansible-test units --python 3.13 && ansible-test sanity --test pep8 --test yamllint
+  ansible-test units --target-python default && ansible-test sanity --test pep8 --test yamllint
   cd ~/nimbus && ansible-lint act12/ship.yml
   ```
 
