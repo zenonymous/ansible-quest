@@ -389,6 +389,16 @@ def test_stale_current_mission_is_an_error_not_a_traceback(monkeypatch, capsys):
     assert code == 2 and "act1-99" in out
 
 
+def test_version_is_the_same_everywhere():
+    """pyproject.toml and __version__ are bumped by hand; a release needs both."""
+    import re
+
+    import ansible_quest
+    pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text()
+    declared = re.search(r'^version = "(.+)"$', pyproject, re.M).group(1)
+    assert ansible_quest.__version__ == declared
+
+
 def test_every_check_type_has_exactly_one_handler():
     assert set(checks._HANDLERS) == missions.CHECK_TYPES == set(missions.CHECK_REQUIRED)
 

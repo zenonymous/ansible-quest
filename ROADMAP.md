@@ -18,7 +18,7 @@ Reports from real players outrank everything below.
 | **Notice an outdated base image** | After an update, the game can silently keep using servers built from the old Dockerfile. It should tell you to re-run `setup.sh`. |
 | **Make contributing easy** | A short contributor guide, issue templates (including "I'm stuck on a mission") and private vulnerability reporting. |
 
-**Done since 0.1.0:** missions are now played in CI, acts 1 and 2 on every
+**Done in 0.1.1:** missions are now played in CI, acts 1 and 2 on every
 change and the full campaign every week.
 
 ## Next: safe to update (0.2.0)
