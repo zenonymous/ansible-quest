@@ -1,6 +1,6 @@
 # The Docker-free half of the test suite: engine, mission schema, conventions.
-# It cannot tell whether a mission is still solvable on real servers; only
-# `tests/e2e.sh all` on a Docker host does that (see CLAUDE.md).
+# It cannot tell whether a mission is still solvable on real servers; that is
+# what missions.yml is for.
 name: tests
 
 on:

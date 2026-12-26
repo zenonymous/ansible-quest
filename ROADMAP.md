@@ -16,8 +16,10 @@ Reports from real players outrank everything below.
 | **Find checks that prove nothing** | Autoplay only confirms that *one* check per mission fails before you start. List every check that already passes, then fix it or mark it as an intentional guard. |
 | **Stop timed-out commands inside the servers** | A check that times out may leave its command running in the container, where it could disturb the checks after it. |
 | **Notice an outdated base image** | After an update, the game can silently keep using servers built from the old Dockerfile. It should tell you to re-run `setup.sh`. |
-| **Play missions in CI** | Today's CI can't tell whether a mission is still solvable. A trial run played acts 1 and 2 on GitHub's runners successfully; next is making it permanent. |
 | **Make contributing easy** | A short contributor guide, issue templates (including "I'm stuck on a mission") and private vulnerability reporting. |
+
+**Done since 0.1.0:** missions are now played in CI, acts 1 and 2 on every
+change and the full campaign every week.
 
 ## Next: safe to update (0.2.0)
 

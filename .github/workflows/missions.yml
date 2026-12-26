@@ -1,0 +1,51 @@
+# Installs the game the way a player would (setup.sh, smoke test included) and
+# autoplays missions against the real fleet.
+#
+#   push to main / pull request   acts 1 and 2   ~4 min
+#   weekly, or started by hand    all 68         ~35 min
+#
+# The weekly run catches what changes without a commit here: Debian packages,
+# the runner image. Run it by hand, with everything, before tagging a release.
+name: missions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"   # Mondays 04:17 UTC, off the busy top of the hour
+  workflow_dispatch:
+    inputs:
+      acts:
+        description: Which acts to play
+        type: choice
+        options: ["all", "1,2"]
+        default: "all"
+
+permissions:
+  contents: read
+
+concurrency:
+  # a newer push replaces an older one; it never cancels a full campaign
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+jobs:
+  autoplay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      ACTS: ${{ inputs.acts || (github.event_name == 'schedule' && 'all') || '1,2' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install
+        run: ./setup.sh
+      - name: Play the missions
+        run: ~/.ansible-quest/venv/bin/python tests/autoplay.py --acts "$ACTS"
+      - name: Fleet state
+        if: failure()
+        run: |
+          docker ps -a
+          for c in $(docker ps -aq); do docker logs --tail 40 "$c"; done
