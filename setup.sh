@@ -106,10 +106,9 @@ for tool in quest ansible ansible-playbook ansible-galaxy ansible-doc \
             ansible-lint molecule; do
     [[ -x "$VENV/bin/$tool" ]] && ln -sf "$VENV/bin/$tool" "$BIN_DIR/$tool"
 done
-case ":$PATH:" in
-    *":$BIN_DIR:"*) ;;
-    *) echo "NOTE: add $BIN_DIR to your PATH (e.g. echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc)";;
-esac
+# Reported at the very end, next to `quest start`, where it cannot scroll away.
+ON_PATH=1
+case ":$PATH:" in *":$BIN_DIR:"*) ;; *) ON_PATH=0;; esac
 
 # --- SSH key the fleet trusts ------------------------------------------------
 
@@ -159,23 +158,32 @@ if [[ "$SMOKE" == 1 ]]; then
         && echo '$PUB' > /home/deploy/.ssh/authorized_keys \
         && chown deploy:deploy /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys"
 
-    ANSIBLE_HOST_KEY_CHECKING=False "$VENV/bin/ansible" all \
+    # Ansible's deprecation and interpreter warnings look like a problem in an
+    # installer, so its output is only shown when the ping fails.
+    if ! PING="$(ANSIBLE_HOST_KEY_CHECKING=False "$VENV/bin/ansible" all \
         -i '127.0.0.1,' -e 'ansible_port=2299 ansible_user=deploy' \
-        --private-key "$QUEST_HOME/keys/id_ed25519" -m ping >/dev/null \
-        || fail "Ansible could not ping the smoke-test server over SSH"
+        --private-key "$QUEST_HOME/keys/id_ed25519" -m ping 2>&1)"; then
+        printf '%s\n' "$PING" >&2
+        fail "Ansible could not ping the smoke-test server over SSH (output above)"
+    fi
     cleanup; trap - EXIT
     say "Smoke test passed: SSH + Ansible + systemd container all working"
 fi
 
 say "Verifying installation"
-"$VENV/bin/quest" doctor || true
+PATH="$BIN_DIR:$PATH" "$VENV/bin/quest" doctor || true
 
-cat <<'EOF'
+printf '\n  ⚡ Ansible Quest is installed.\n\n'
+if [[ "$ON_PATH" == 0 ]]; then
+    cat <<EOF
+     One step left: $BIN_DIR is not on your PATH yet, so your shell
+     cannot find \`quest\` or \`ansible\`. Fix that with (bash):
 
-  ⚡ Ansible Quest is installed.
+         echo 'export PATH="$BIN_DIR:\$PATH"' >> ~/.bashrc && source ~/.bashrc
 
-     Start your first day at Nimbus Labs:
-
-         quest start
-
+     Then start your first day at Nimbus Labs:
 EOF
+else
+    echo "     Start your first day at Nimbus Labs:"
+fi
+printf '\n         quest start\n\n'
