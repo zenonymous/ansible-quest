@@ -24,8 +24,8 @@ Act 12 All the Way Down          inventory/callback/action plugins, the trust mo
 
 ## Requirements
 
-- A Linux host with Docker (Debian 13 and Ubuntu tested targets; macOS with
-  Docker Desktop also works)
+- **Debian 13** with Docker. That is the only platform the game is tested on;
+  other Linux distributions may work but are unverified
 - Compose: either the `docker compose` plugin or the standalone
   `docker-compose` binary (Debian's `docker-compose` package is fine —
   the engine auto-detects which is available)
@@ -288,6 +288,11 @@ docs/campaign-map-prompt.md  the brief the chart is drawn from, for regenerating
 
 The chart draws one landmark per mission, so re-run `python tools/make_artwork.py`
 after adding or removing one.
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for what's planned. Bug reports and "I'm stuck"
+reports are welcome as [issues](https://github.com/zenonymous/ansible-quest/issues).
 
 ## License
 
