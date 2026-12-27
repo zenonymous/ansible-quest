@@ -8,7 +8,7 @@ import time
 
 from . import checks, config, docker_env, missions as missions_mod, ui
 from .missions import Mission, MissionError
-from .state import State
+from .state import NewerStateError, State
 
 INTRO = """\
 **Welcome to Nimbus Labs.**
@@ -70,6 +70,10 @@ def _load_missions() -> list[Mission]:
 def _load_state() -> State:
     try:
         return State.load()
+    except NewerStateError:
+        ui.error(f"your progress ({config.state_file()}) was saved by a newer version "
+                 "of Ansible Quest. Nothing was changed. Update the game to continue.")
+        sys.exit(2)
     except (ValueError, OSError) as e:
         ui.error(f"cannot read progress from {config.state_file()}: {e}\n"
                  "  Fix or remove that file (removing it restarts the campaign; "
@@ -79,7 +83,11 @@ def _load_state() -> State:
 
 def _current(state: State, missions: list[Mission]) -> Mission | None:
     if state.current is None:
-        return None
+        # Finished — unless an update has added missions since.
+        new = missions_mod.next_unplayed(missions, state.completed) if state.completed else None
+        if new:
+            state.current = new.id
+        return new
     try:
         return missions_mod.by_id(missions, state.current)
     except MissionError:
@@ -107,6 +115,7 @@ def _provision(mission: Mission, state: State) -> None:
         ui.error(str(e))
         sys.exit(1)
     state.env_mission = mission.id
+    state.env_fingerprint = mission.fleet_fingerprint()
     state.save()
 
 
@@ -127,7 +136,13 @@ def _ensure_env(mission: Mission, state: State) -> None:
     running = {h for h, owner in fleet.items() if owner in mine}
     foreign = set(fleet) - running
     if state.env_mission == mission.id and running >= set(mission.hosts):
-        return
+        # No fingerprint: built by a release that didn't record one.
+        if state.env_fingerprint in (None, mission.fleet_fingerprint()):
+            return
+        ui.error("an update changed how this mission's servers are set up, so the ones "
+                 "you have no longer match its checks. Run `quest reset` to rebuild them, "
+                 "then re-run your playbooks. Your progress and your workspace are untouched.")
+        sys.exit(1)
     if state.env_mission == mission.id and running:
         ui.error(
             f"some fleet containers are gone (running: {sorted(running) or 'none'}, "
@@ -166,10 +181,13 @@ def cmd_start(args) -> None:
         from rich.panel import Panel
         ui.console.print(Panel(Markdown(INTRO), title="[bold]Day one[/]",
                                border_style="bright_blue", padding=(1, 2)))
+    finished = state.current is None
     mission = _current(state, missions)
     if mission is None:
         ui.status(missions, state, None)
         return
+    if finished:
+        ui.info("[green]New missions have been added since you finished the campaign.[/]")
     ui.info(f"[dim]Resuming at mission {mission.label}[/]"
             if state.completed else "[dim]Preparing your first mission…[/]")
     _ensure_env(mission, state)
@@ -212,7 +230,7 @@ def cmd_check(args) -> None:
         sys.exit(1)
     state.mark_complete(mission.id)
     ui.debrief(mission)
-    nxt = missions_mod.next_after(missions, mission.id)
+    nxt = missions_mod.next_unplayed(missions, state.completed, after=mission.id)
     state.current = nxt.id if nxt else None
     state.save()
     if nxt:

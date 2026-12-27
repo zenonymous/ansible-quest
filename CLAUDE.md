@@ -184,4 +184,8 @@ README's Troubleshooting and mission-author sections.
   explicit `mode:`; FQCN module names; role vars use short domain names
   (`app_port`, `motd_text`) by house convention — the capstone ships a
   `.ansible-lint` that skips `var-naming[no-role-prefix]` to record that.
+- Never rename, renumber or remove a published mission: progress is stored by id
+  (`tests/published_missions.txt` guards this). Append new ones to an act.
+- Adding a field to `State` means bumping `STATE_VERSION`, so older releases
+  refuse the file instead of dropping the field.
 - New hosts go in `data/hosts.yaml` (assign a stable unused SSH port).

@@ -6,6 +6,8 @@ The engine never needs code changes to add or tweak a mission.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -142,6 +144,15 @@ class Mission:
     def label(self) -> str:
         return f"{self.act}.{self.n}"
 
+    def fleet_fingerprint(self) -> str:
+        """Identifies how this mission's servers are staged. If an update
+        changes it, servers built before the update no longer match the checks.
+        Text, hints and checks are left out: changing those needs no rebuild."""
+        registry = config.host_registry()
+        staged = [{h: registry[h] for h in self.hosts}, self.setup,
+                  sorted(self.workspace_files)]
+        return hashlib.sha256(json.dumps(staged, sort_keys=True).encode()).hexdigest()[:16]
+
 
 def _validate(data: dict, path: Path) -> None:
     missing = [f for f in REQUIRED_FIELDS if f not in data]
@@ -250,7 +261,11 @@ def by_id(missions: list[Mission], mission_id: str) -> Mission:
     raise MissionError(f"unknown mission id {mission_id!r}")
 
 
-def next_after(missions: list[Mission], mission_id: str) -> Mission | None:
-    ids = [m.id for m in missions]
-    i = ids.index(mission_id)
-    return missions[i + 1] if i + 1 < len(missions) else None
+def next_unplayed(missions: list[Mission], completed, after: str | None = None) -> Mission | None:
+    """The next mission not yet passed: first those following `after`, then any
+    earlier one (an update may add a mission to an act the player finished)."""
+    start = [m.id for m in missions].index(after) + 1 if after else 0
+    for m in missions[start:] + missions[:start]:
+        if m.id not in completed:
+            return m
+    return None

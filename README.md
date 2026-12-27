@@ -257,6 +257,11 @@ the mission YAML:
   those. `QUEST_UNPINNED=1 ./setup.sh` takes the newest instead; only
   `tests/e2e.sh all` tells you whether that worked.
 
+**Never rename, renumber or remove a published mission.** Players' progress is
+stored by mission id. Add new missions at the end of an act and append them to
+`tests/published_missions.txt`; players who are already past that act get them
+once they reach the end of the campaign.
+
 New hosts go in `src/ansible_quest/data/hosts.yaml` (stable SSH/HTTP ports
 and group labels).
 

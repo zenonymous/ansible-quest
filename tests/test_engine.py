@@ -51,10 +51,89 @@ def test_state_survives_missing_file():
 def test_mission_progression():
     ms = missions.load_all()
     first = ms[0]
-    nxt = missions.next_after(ms, first.id)
+    nxt = missions.next_unplayed(ms, {first.id}, after=first.id)
     assert nxt.id == "act1-02"
-    assert missions.next_after(ms, ms[-1].id) is None
+    everything = {m.id for m in ms}
+    assert missions.next_unplayed(ms, everything, after=ms[-1].id) is None
     assert missions.by_id(ms, "act3-04").title == "Don't Restart It Twice"
+
+
+# ---------------------------------------------------------------- updating the game
+
+def test_published_missions_keep_their_place():
+    """Progress is stored by mission id, so an id that vanishes or moves to
+    another mission strands or misplaces everyone who already played it."""
+    published = (Path(__file__).parent / "published_missions.txt").read_text().split()
+    actual = [f"{m.id}={m.path.stem}" for m in missions.load_all()]
+    gone = sorted(set(published) - set(actual))
+    assert not gone, f"published missions renamed, renumbered or removed: {gone}"
+    new = sorted(set(actual) - set(published))
+    assert not new, f"append these to tests/published_missions.txt: {new}"
+
+
+def _finished_except(*ids) -> State:
+    s = State.load()
+    for m in missions.load_all():
+        if m.id not in ids:
+            s.mark_complete(m.id)
+    return s
+
+
+def test_missions_added_later_are_reached():
+    from ansible_quest import cli
+    ms = missions.load_all()
+    s = _finished_except("act5-05", "act12-06")    # finished before these existed
+    assert cli._current(s, ms).id == s.current == "act5-05"
+    s.mark_complete("act5-05")
+    assert missions.next_unplayed(ms, s.completed, after="act5-05").id == "act12-06"
+    # mid-campaign: carry on forward first, go back for the gap at the end
+    s = _finished_except("act5-05", "act12-05", "act12-06")
+    assert missions.next_unplayed(ms, s.completed, after="act12-04").id == "act12-05"
+    s = _finished_except("act5-05")
+    assert missions.next_unplayed(ms, s.completed, after="act12-06").id == "act5-05"
+    # really finished, and never started
+    assert cli._current(_finished_except(), ms) is None
+    assert cli._current(State.load(), ms) is None
+
+
+def test_outdated_fleet_is_reported_not_graded_or_wiped(monkeypatch, capsys):
+    from ansible_quest import cli
+    m = missions.by_id(missions.load_all(), "act5-05")
+    monkeypatch.setattr(docker_env, "provision", lambda *a, **k: None)
+    s = _env_state(m.id)
+    cli._provision(m, s)
+    _fake_docker_ps(monkeypatch, [f"{h}\trunning\t{config.quest_home()}" for h in m.hosts])
+    monkeypatch.setattr(cli, "_provision", lambda *a: pytest.fail("wiped the player's work"))
+    m.checks[0]["fail"], m.briefing = "reworded", "reworded"
+    cli._ensure_env(m, State.load())               # text changes need no rebuild
+    m.setup.append({"host": m.hosts[0], "cmd": "touch /new"})
+    with pytest.raises(SystemExit):
+        cli._ensure_env(m, State.load())
+    assert "quest reset" in capsys.readouterr().out
+    s = State.load()
+    s.env_fingerprint = None                       # fleet built by 0.1.x
+    cli._ensure_env(m, s)
+
+
+def test_progress_from_a_newer_release_is_left_alone(monkeypatch, capsys):
+    path = config.state_file()
+    path.parent.mkdir(parents=True)
+    body = json.dumps({"version": 99, "current": "act1-02", "precious": 1})
+    path.write_text(body)
+    code, out = _quest(monkeypatch, capsys, "hint")
+    assert code == 2 and "newer version" in out.replace("\n", " ")
+    assert path.read_text() == body
+
+
+def test_progress_from_0_1_loads():
+    path = config.state_file()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "version": 1, "current": "act1-02", "completed": {"act1-01": {"passed_at": 1.0, "hints_used": 2}},
+        "hints": {"act1-01": 2}, "env_mission": "act1-02", "workspace": "/w", "started_at": 1.0}))
+    s = State.load()
+    assert (s.current, s.env_mission, s.env_fingerprint) == ("act1-02", "act1-02", None)
+    assert s.completed["act1-01"]["hints_used"] == 2 and s.workspace == "/w"
 
 
 # ---------------------------------------------------------------- compose
