@@ -138,10 +138,10 @@ def _ensure_env(mission: Mission, state: State) -> None:
                 "run?), not to your campaign. Rebuilding yours from scratch — changes "
                 "you had made on your servers are gone; your workspace is untouched.[/]")
     elif state.env_mission == mission.id and mission.hosts:
-        # Nothing is running at all — typically the machine was rebooted. The
-        # rebuild is the right move, but say so: anything already done on the
-        # old containers is gone, and a silent wipe looks like a broken check.
-        ui.info("[yellow]This mission's fleet is no longer running (reboot?). "
+        # Nothing is running at all — `quest stop`, or a reboot. The rebuild is
+        # the right move, but say so: anything already done on the old
+        # containers is gone, and a silent wipe looks like a broken check.
+        ui.info("[yellow]This mission's fleet isn't running (stopped, or a reboot). "
                 "Rebuilding it from scratch — changes you had already made on "
                 "those servers are gone; your workspace is untouched.[/]")
     _provision(mission, state)
@@ -269,6 +269,30 @@ def cmd_reset(args) -> None:
     ui.info("[green]Fleet reset.[/]")
 
 
+def cmd_stop(args) -> None:
+    # Deliberately leaves state.json alone: with env_mission still set, the
+    # next start/check takes _ensure_env's "isn't running" path, which rebuilds
+    # the fleet and says so.
+    try:
+        owners = set(docker_env.running_fleet().values())
+        if owners - {"", str(config.quest_home())}:
+            ui.error("the running fleet belongs to another QUEST_HOME (an autoplay "
+                     "run?), not to your campaign — leaving it alone.")
+            sys.exit(1)
+        if owners:
+            ui.info("[dim]Stopping the fleet…[/]")
+        docker_env.down()   # even if nothing runs: clears stopped leftovers
+    except docker_env.DockerError as e:
+        ui.error(f"could not stop the fleet: {e}")
+        sys.exit(1)
+    if not owners:
+        ui.info("No fleet is running.")
+        return
+    ui.info("[green]Fleet stopped.[/] Your progress and your workspace are safe.")
+    ui.info("`quest start` brings back fresh servers for your current mission; "
+            "re-run your playbooks to redo any work on them.")
+
+
 def cmd_solution(args) -> None:
     state = _load_state()
     _require_started(state)
@@ -357,6 +381,7 @@ def main() -> None:
     sub.add_parser("status", help="progress overview").set_defaults(fn=cmd_status)
     sub.add_parser("map", help="campaign map").set_defaults(fn=cmd_map)
     sub.add_parser("reset", help="rebuild the current mission's fleet").set_defaults(fn=cmd_reset)
+    sub.add_parser("stop", help="shut the fleet down, keep your progress").set_defaults(fn=cmd_stop)
     p_sol = sub.add_parser("solution", help="reference solution (after passing)")
     p_sol.add_argument("mission", nargs="?", help="mission id, e.g. act1-02 (default: last passed)")
     p_sol.set_defaults(fn=cmd_solution)

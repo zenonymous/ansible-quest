@@ -364,6 +364,39 @@ def test_solution_unknown_mission_is_an_error_not_a_traceback(monkeypatch, capsy
     assert code == 1 and "act99-01" in out
 
 
+def _run_stop(monkeypatch, *ps_lines):
+    from ansible_quest import cli
+    _fake_docker_ps(monkeypatch, list(ps_lines))
+    downs = []
+    monkeypatch.setattr(docker_env, "down", lambda: downs.append(1))
+    monkeypatch.setattr(sys, "argv", ["quest", "stop"])
+    try:
+        cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code or 0
+    return code, len(downs)
+
+
+def test_stop_removes_the_fleet_and_keeps_progress(monkeypatch):
+    s = State.load()
+    s.current = s.env_mission = "act1-02"
+    s.mark_complete("act1-01")
+    s.save()
+    before = config.state_file().read_text()
+    assert _run_stop(monkeypatch, f"web01\trunning\t{config.quest_home()}") == (0, 1)
+    assert config.state_file().read_text() == before
+
+
+def test_stop_without_a_fleet_is_fine(monkeypatch, capsys):
+    assert _run_stop(monkeypatch)[0] == 0
+    assert "No fleet is running" in capsys.readouterr().out
+
+
+def test_stop_leaves_another_homes_fleet_alone(monkeypatch):
+    assert _run_stop(monkeypatch, "web01\trunning\t/tmp/autoplay/.ansible-quest") == (1, 0)
+
+
 def test_corrupt_state_is_an_error_not_a_traceback(monkeypatch, capsys):
     path = config.state_file()
     path.parent.mkdir(parents=True)

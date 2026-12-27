@@ -108,6 +108,7 @@ quest check      # validate — real state on the servers decides, not vibes
 quest hint       # progressive: nudge -> concept -> partial example
 quest status     # progress bar; quest map = the full campaign map
 quest reset      # rebuild the current mission's containers, clean slate
+quest stop       # done for today: shut the servers down, keep your progress
 quest solution   # idiomatic reference + commentary (after you pass)
 quest env        # SSH ports/user/key for the current fleet
 quest doctor     # diagnose the installation
@@ -116,6 +117,10 @@ quest doctor     # diagnose the installation
 You do all real work in **`~/nimbus/`** — your inventories, playbooks,
 roles. It's yours: `quest reset` rebuilds containers, never touches your
 files. Progress lives in `~/.ansible-quest/state.json` and survives reboots.
+
+The servers keep running until you stop them. After `quest stop` (or a
+reboot), `quest start` rebuilds them fresh for your current mission, so
+re-run your playbooks to redo any work you had done on them.
 
 The "servers" (`web01`, `db01`, `legacy-mail`, …) are Docker containers
 running Debian 13 with systemd + sshd, published on stable localhost

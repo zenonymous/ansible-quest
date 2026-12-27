@@ -54,7 +54,7 @@ silently drop an assertion.
 
 **The engine (`src/ansible_quest/`):**
 - `cli.py` — the `quest` command: `start brief check hint status map reset
-  solution env doctor nuke` (+ internal advance). Story only advances on a
+  stop solution env doctor nuke` (+ internal advance). Story only advances on a
   passing `quest check`.
 - `docker_env.py` — per-mission fleet lifecycle. Generates a docker-compose
   file from `data/hosts.yaml`, brings up one **privileged, systemd-PID-1**
