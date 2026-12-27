@@ -27,6 +27,8 @@ failed on Python 3.14, and a correct act 5 solution could occasionally fail.
 | Item | Why it matters | Depends on |
 |---|---|---|
 | **Update mid-campaign without losing progress** | Players will pull new versions halfway through. Saved progress needs a tested upgrade path. | |
+| **`quest stop`** | The servers keep running after you finish playing, and the only command that removes them also deletes your progress. This one would shut them down and keep it. | |
+| **`quest update`** | One command to install the newest release, instead of the git steps and `setup.sh`. It should never change a mission while you're playing it. | `quest stop` and the upgrade path above |
 | **Move to Ansible 15 and current tooling** | The pinned versions are getting old, and players should learn on a current release. | A full campaign run |
 | **Test the engine more deeply** | Unit tests cover about half of it. The `quest check` flow and the validators come first. | |
 | **Tidy the loose ends** | One place for the version number, and a `QUEST_HOME` that either works everywhere or is documented as internal. | |
