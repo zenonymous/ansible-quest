@@ -173,6 +173,9 @@ fi
 say "Verifying installation"
 PATH="$BIN_DIR:$PATH" "$VENV/bin/quest" doctor || true
 
+# `quest update` prints its own closing message.
+[[ -z "${QUEST_UPDATING:-}" ]] || exit 0
+
 printf '\n  ⚡ Ansible Quest is installed.\n\n'
 if [[ "$ON_PATH" == 0 ]]; then
     cat <<EOF

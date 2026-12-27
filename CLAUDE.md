@@ -54,8 +54,11 @@ silently drop an assertion.
 
 **The engine (`src/ansible_quest/`):**
 - `cli.py` — the `quest` command: `start brief check hint status map reset
-  stop solution env doctor nuke` (+ internal advance). Story only advances on a
+  stop solution env doctor update nuke` (+ internal advance). Story only advances on a
   passing `quest check`.
+- `update.py` — `quest update`: checks out the newest `v*` tag and re-runs
+  `setup.sh`, rolling back if that fails. It runs while its own files are being
+  replaced, so it must not import anything after the checkout.
 - `docker_env.py` — per-mission fleet lifecycle. Generates a docker-compose
   file from `data/hosts.yaml`, brings up one **privileged, systemd-PID-1**
   container per host, injects the quest SSH key, applies `setup`. `provision()`

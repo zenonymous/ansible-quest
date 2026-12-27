@@ -6,7 +6,7 @@ import argparse
 import sys
 import time
 
-from . import checks, config, docker_env, missions as missions_mod, ui
+from . import checks, config, docker_env, missions as missions_mod, ui, update
 from .missions import Mission, MissionError
 from .state import NewerStateError, State
 
@@ -372,6 +372,10 @@ def cmd_doctor(args) -> None:
         sys.exit(1)
 
 
+def cmd_update(args) -> None:
+    sys.exit(update.run(update.install_root()))
+
+
 def cmd_nuke(args) -> None:
     if not args.yes:
         answer = input("This removes all quest containers, the network, the base image "
@@ -405,6 +409,7 @@ def main() -> None:
     p_sol.set_defaults(fn=cmd_solution)
     sub.add_parser("env", help="show fleet connection details").set_defaults(fn=cmd_env)
     sub.add_parser("doctor", help="diagnose the installation").set_defaults(fn=cmd_doctor)
+    sub.add_parser("update", help="install the newest release").set_defaults(fn=cmd_update)
     p_nuke = sub.add_parser("nuke", help="remove everything except your workspace")
     p_nuke.add_argument("--yes", action="store_true")
     p_nuke.set_defaults(fn=cmd_nuke)

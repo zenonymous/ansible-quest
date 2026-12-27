@@ -112,6 +112,7 @@ quest stop       # done for today: shut the servers down, keep your progress
 quest solution   # idiomatic reference + commentary (after you pass)
 quest env        # SSH ports/user/key for the current fleet
 quest doctor     # diagnose the installation
+quest update     # install the newest release
 ```
 
 You do all real work in **`~/nimbus/`** — your inventories, playbooks,
@@ -121,6 +122,10 @@ files. Progress lives in `~/.ansible-quest/state.json` and survives reboots.
 The servers keep running until you stop them. After `quest stop` (or a
 reboot), `quest start` rebuilds them fresh for your current mission, so
 re-run your playbooks to redo any work you had done on them.
+
+`quest update` keeps your progress and your workspace. It won't change anything
+while your servers are running, so `quest stop` first. If the new release fails
+to install, it puts the old one back. The game never looks for updates by itself.
 
 The "servers" (`web01`, `db01`, `legacy-mail`, …) are Docker containers
 running Debian 13 with systemd + sshd, published on stable localhost
@@ -282,6 +287,7 @@ docker/Dockerfile.base       Debian 13 + systemd + sshd + deploy user + ansible-
 docker/apt-99-nimbus-nginx   apt hook: drop nginx.conf's stock server_tokens
 src/ansible_quest/
   cli.py                     the `quest` command
+  update.py                  `quest update`: newest release tag + setup.sh, with rollback
   missions.py                mission loading + schema validation
   docker_env.py              per-mission fleet lifecycle (compose)
   checks.py                  the validators (docker exec + local process checks)
