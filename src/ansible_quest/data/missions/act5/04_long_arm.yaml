@@ -44,6 +44,7 @@ explainer: |
       line: "{{ inventory_hostname }}"       # ← web01/web02/web03 (visited host!)
       create: false
     delegate_to: lb01                         # ← …but ON lb01
+    throttle: 1                               # ← …one box at a time (see below)
   ```
 
   Read it slowly: three iterations (one per web host), all executing on
@@ -52,6 +53,14 @@ explainer: |
   from the loop host, execution on the delegate" — is 90% of delegation
   bugs avoided. (The other 10%: facts. `delegate_facts: true` exists when
   you want the delegate's facts; default keeps the visited host's.)
+
+  **`throttle: 1`** is there because Ansible visits the web boxes *in
+  parallel*. `lineinfile` reads the file, adds a line, writes it all back.
+  When three boxes do that to ONE file at the same moment, two can read the
+  same old copy, and the last write wins: a registration vanishes, with every
+  task reporting success. It's rare, and gets likelier the bigger the fleet.
+  `throttle: 1` lets one host through the task at a time. Reach for it
+  whenever many hosts edit the same file on one delegate.
 
   Classic uses: registering with LBs/DNS/monitoring, taking a node out of
   a pool before touching it (tomorrow!), talking to an API server on
@@ -79,11 +88,11 @@ explainer: |
 objectives:
   - "`~/nimbus/act5/register-backends.yml`: a play on `web` (become) where each web box registers itself on lb01's `/etc/nimbus/backends.list`"
   - "A run_once task first: ensure `/etc/nimbus` exists on lb01 and the list starts fresh with a `#`-comment header (copy — so re-creation is idempotent-friendly)"
-  - "Then per-host: delegated `lineinfile` adding `{{ inventory_hostname }}`"
+  - "Then per-host: delegated `lineinfile` adding `{{ inventory_hostname }}`, with `throttle: 1` so the boxes take turns writing the shared file"
   - "Result on lb01: header + exactly web01, web02, web03 (one line each) — and db01 nowhere in it. Re-run: changed=0"
 
 hints:
-  - "Three tasks, all delegate_to: lb01 — file (dir, run_once), copy (header, run_once), lineinfile (per host, no run_once). The play's hosts: is web — lb01 appears ONLY as the delegation target."
+  - "Three tasks, all delegate_to: lb01 — file (dir, run_once), copy (header, run_once), lineinfile (per host, no run_once, throttle: 1). The play's hosts: is web — lb01 appears ONLY as the delegation target."
   - "If the list has the header but no hosts, your lineinfile also got run_once (only web01 registered… once). If re-runs aren't clean, the copy task's content doesn't match what lineinfile leaves behind — the header copy must assert only the header? No: copy asserts the WHOLE file. Trick: copy with force: false (write only if absent) or better — header via lineinfile with insertbefore: BOF. Simplest clean solution: content-managed header only when file doesn't exist: force: false."
   - |
     The subtle task, solved:
@@ -102,6 +111,7 @@ hints:
         path: /etc/nimbus/backends.list
         line: "{{ inventory_hostname }}"
       delegate_to: lb01
+      throttle: 1
     ```
 
 checks:
@@ -122,14 +132,14 @@ checks:
     host: lb01
     path: /etc/nimbus/backends.list
     patterns: ["^#", "^web01$", "^web02$", "^web03$"]
-    fail: "dana: /etc/nimbus/backends.list on lb01 is missing entries (or the header). Delegation check: does the task run per web host, and does line: use inventory_hostname (NOT a loop over groups)?"
+    fail: "dana: /etc/nimbus/backends.list on lb01 is missing entries (or the header). Delegation check: does the task run per web host, and does line: use inventory_hostname (NOT a loop over groups)? If only one or two boxes are missing, they may have overwritten each other: put throttle: 1 on that task."
   - id: no-strays
     desc: "exactly 3 registrations, no dupes, no db01"
     type: command
     host: lb01
     cmd: "grep -vc '^#' /etc/nimbus/backends.list && ! grep -q db01 /etc/nimbus/backends.list"
     expect: {rc: 0, stdout_regex: "^3$"}
-    fail: "dana: the registry has the wrong host lines — duplicates mean re-runs append (lineinfile with a changing line: expression?), db01 means your play targets too widely, fewer than 3 means run_once landed on the wrong task."
+    fail: "dana: the registry has the wrong host lines — duplicates mean re-runs append (lineinfile with a changing line: expression?), db01 means your play targets too widely, fewer than 3 means run_once landed on the wrong task, or the boxes wrote at the same moment and one line was lost (throttle: 1)."
   - id: idempotent
     desc: "registration re-runs clean"
     type: playbook_idempotent
@@ -166,6 +176,7 @@ solution: |
           path: /etc/nimbus/backends.list
           line: "{{ inventory_hostname }}"
         delegate_to: lb01
+        throttle: 1
   ```
 
   **Commentary.** The design constraint was the real lesson: membership
@@ -187,7 +198,7 @@ debrief: |
   > keyboard.
 
   What you learned: delegate_to (visited-host context, delegate execution),
-  run_once, and side effects tied to visits.
+  run_once, throttle: 1 for a shared file, and side effects tied to visits.
 
 autoplay:
   files:
@@ -219,5 +230,6 @@ autoplay:
               path: /etc/nimbus/backends.list
               line: "{{ inventory_hostname }}"
             delegate_to: lb01
+            throttle: 1
   commands:
     - "ansible-playbook act5/register-backends.yml"

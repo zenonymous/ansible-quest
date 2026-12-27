@@ -72,7 +72,9 @@ explainer: |
      `strategy: free`, each host charges through the whole task list at
      its own pace, so one slow box stops delaying four fast ones.
 
-  **The leash: `throttle`.** Parallelism has exceptions — the task that
+  **The leash: `throttle`.** You met it in act 5, keeping three web boxes
+  from overwriting each other's lines on lb01. The general rule:
+  parallelism has exceptions — the task that
   hammers a shared service, the registration that corrupts under
   concurrency. `throttle: N` caps how many hosts may be *inside that
   task* at once, whatever forks and strategy say:

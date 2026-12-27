@@ -145,6 +145,7 @@ explainer: |
           create: true
           mode: "0644"
         delegate_to: monitor01
+        throttle: 1
   ```
 
   A `when:` on a `block` applies to every task inside it — so healthy boxes
@@ -190,6 +191,7 @@ hints:
             create: true
             mode: "0644"
           delegate_to: monitor01
+          throttle: 1
     ```
     and the brake is `ansible.builtin.meta: end_host` with `when: maint.stat.exists`.
 
@@ -275,6 +277,7 @@ solution: |
               create: true
               mode: "0644"
             delegate_to: monitor01
+            throttle: 1
             when: healed is changed
         rescue:
           - name: This one needs a human
@@ -284,6 +287,7 @@ solution: |
               create: true
               mode: "0644"
             delegate_to: monitor01
+            throttle: 1
   ```
 
   ```bash
@@ -378,6 +382,7 @@ autoplay:
                   create: true
                   mode: "0644"
                 delegate_to: monitor01
+                throttle: 1
                 when: healed is changed
             rescue:
               - name: This one needs a human
@@ -387,5 +392,6 @@ autoplay:
                   create: true
                   mode: "0644"
                 delegate_to: monitor01
+                throttle: 1
   commands:
     - "ansible-playbook act8/heal.yml"

@@ -19,7 +19,8 @@ Reports from real players outrank everything below.
 | **Make contributing easy** | A short contributor guide, issue templates (including "I'm stuck on a mission") and private vulnerability reporting. |
 
 **Done in 0.1.1:** missions are now played in CI, acts 1 and 2 on every
-change and the full campaign every week.
+change and the full campaign every week. That caught two bugs, both fixed: act 12
+failed on Python 3.14, and a correct act 5 solution could occasionally fail.
 
 ## Next: safe to update (0.2.0)
 

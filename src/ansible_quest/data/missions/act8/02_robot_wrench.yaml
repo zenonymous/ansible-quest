@@ -113,8 +113,12 @@ explainer: |
       create: true
       mode: "0644"
     delegate_to: monitor01
+    throttle: 1
     when: healed is changed
   ```
+
+  `throttle: 1` is the act 5 lesson again: on a bad night several boxes heal
+  at once, and they all write to this one file.
 
   Why `lineinfile` and not an `echo >>`? Because an audit log that grows a
   duplicate line every time you look at it is not evidence, it's noise.
@@ -161,6 +165,7 @@ hints:
         create: true
         mode: "0644"
       delegate_to: monitor01
+      throttle: 1
       when: healed is changed
     ```
 
@@ -237,6 +242,7 @@ solution: |
           create: true
           mode: "0644"
         delegate_to: monitor01
+        throttle: 1
         when: healed is changed
   ```
 
@@ -316,6 +322,7 @@ autoplay:
               create: true
               mode: "0644"
             delegate_to: monitor01
+            throttle: 1
             when: healed is changed
   commands:
     - "ansible-playbook act8/heal.yml"
