@@ -157,6 +157,7 @@ checks:
   - id: inventory-still-has-three
     desc: "all three hosts are still in the file"
     type: local_command
+    guard: true
     cmd: "ansible-inventory -i legacy/silverpine-ops/inventory.ini --list"
     timeout: 300
     expect:

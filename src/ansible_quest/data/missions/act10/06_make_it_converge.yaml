@@ -208,6 +208,7 @@ checks:
   - id: earlier-repairs-still-hold
     desc: "the playbooks repaired earlier this week still do their jobs"
     type: command
+    guard: true
     hosts: [all]
     cmd: "test -s /etc/nimbus/box-report.txt && test -s /etc/nimbus/audit.txt && test -s /etc/nimbus/retention.conf && test -s /etc/nimbus/migration.txt"
     expect: {rc: 0}

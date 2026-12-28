@@ -39,7 +39,7 @@ workspace_files:
         except (TypeError, ValueError):
             raise AnsibleFilterError("bytes_human expects a number, got %s" % type(value).__name__)
         for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-            if abs(number) < 1024.0 or unit == "TiB": return "%.1f %s" % (number, unit)
+            if abs(number) < 1024.0: return "%.1f %s" % (number, unit)
             number = number / 1024.0
     class FilterModule(object):
         def filters(self): return {"bytes_human": bytes_human}
@@ -132,7 +132,7 @@ explainer: |
 objectives:
   - "`ansible-test sanity --test pep8 --test yamllint`, run from the collection root, passes"
   - "Fix the formatting rather than suppressing it — no new entries in `tests/sanity/ignore.txt`"
-  - "`bytes_human` keeps working: `5242880` renders as `5.0 MiB`"
+  - "`bytes_human` keeps working: `5242880` renders as `5.0 MiB`, and an enormous value still renders as a size rather than as nothing"
   - "It stays documented — `ansible-doc -t filter nimbus.infra.bytes_human` renders"
   - "`~/nimbus/act11/sizes.yml` writes `/etc/nimbus/sizes.conf` on web01 using the filter"
   - "Re-running changes nothing"
@@ -163,12 +163,14 @@ checks:
   - id: no-new-ignores
     desc: "the findings were fixed, not suppressed"
     type: local_command
+    guard: true
     cmd: "test ! -f collections/ansible_collections/nimbus/infra/tests/sanity/ignore.txt || ! grep -qE 'bytes_human' collections/ansible_collections/nimbus/infra/tests/sanity/ignore.txt"
     expect: {rc: 0}
     fail: "dana: bytes_human appears in tests/sanity/ignore.txt. That file is for exceptions you can defend, and 'I did not want to add a blank line' is not one. Fix the four findings; they take a minute."
   - id: filter-still-correct
     desc: "the tidied filter still renders the right size"
     type: local_command
+    guard: true
     cmd: "ansible localhost -c local -m debug -a \"msg={{ 5242880 | nimbus.infra.bytes_human }}\" 2>&1 | grep -q '5.0 MiB'"
     timeout: 300
     expect: {rc: 0}
@@ -183,6 +185,7 @@ checks:
   - id: still-documented
     desc: "ansible-doc still renders the filter"
     type: local_command
+    guard: true
     cmd: "ansible-doc -t filter nimbus.infra.bytes_human"
     timeout: 300
     expect: {rc: 0, stdout_contains: "bytes_human"}
@@ -224,7 +227,7 @@ solution: |
   taste — but the line it flagged was
 
   ```python
-  if abs(number) < 1024.0 or unit == "TiB": return "%.1f %s" % (number, unit)
+  if abs(number) < 1024.0: return "%.1f %s" % (number, unit)
   ```
 
   and once that body sits on its own line, underneath a loop, the missing

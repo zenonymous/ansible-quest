@@ -162,8 +162,9 @@ tests/e2e.sh all        # auto-play all missions (~30 min)
 ```
 
 The autoplayer provisions each mission's fleet, first asserts the checks
-**fail** on the untouched state (no vacuous missions), then applies the
-mission's built-in reference solution and asserts every check **passes**.
+**fail** on the untouched state (except those marked `guard: true`, which only
+watch for something breaking), then applies the mission's built-in reference
+solution and asserts every check **passes**.
 Unit tests (`pytest tests/`, no Docker needed) validate all mission
 schemas, the state machine, compose generation, and the check runners.
 
@@ -220,8 +221,9 @@ Six traps the autoplayer exists to catch — none of them visible by reading
 the mission YAML:
 
 - **A check that Debian already satisfies proves nothing.** The autoplayer
-  asserts every mission has at least one check failing *before* the solution
-  runs, but that gate only needs one — a specific check can still be vacuous.
+  rejects any check that passes *before* the solution runs, unless it carries
+  `guard: true`. Use that label only for checks that are meant to pass from the
+  start and fail if the player breaks something ("sshd survived the change").
   If the objective is "turn X off" and Debian ships X off, stage the opposite
   so the learner's change is what flips it: per mission in `setup:`, or for
   the whole fleet in the base image. (Debian 13's nginx sets `server_tokens

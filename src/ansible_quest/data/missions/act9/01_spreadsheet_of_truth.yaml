@@ -174,6 +174,7 @@ checks:
   - id: unlisted-host-untouched
     desc: "monitor01 isn't in the export, so it gets no card"
     type: file_absent
+    guard: true
     host: monitor01
     path: /etc/nimbus/estate.conf
     fail: "dana: monitor01 has an estate card and it isn't in the Silverpine export at all. The `when:` should key off membership in the active list — a play that configures everything it can reach isn't data-driven, it's just enthusiastic."
@@ -187,6 +188,7 @@ checks:
   - id: the-dead-stay-dead
     desc: "no decommissioned system appears anywhere on the fleet"
     type: command
+    guard: true
     hosts: [all]
     cmd: "! grep -rqi 'ghost01\\|billing' /etc/nimbus/ 2>/dev/null"
     expect: {rc: 0}

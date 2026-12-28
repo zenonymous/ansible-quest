@@ -65,7 +65,9 @@ CHECK_OPTIONAL: dict[str, set[str]] = {
     "ansible_ping": {"inventory", "pattern"},
     "playbook_idempotent": {"inventory", "extra_args", "timeout"},
 }
-COMMON_KEYS = {"id", "desc", "type", "fail"}
+# guard: true marks a check that is meant to pass before the player starts and
+# only fails if they break something. Autoplay rejects any other early pass.
+COMMON_KEYS = {"id", "desc", "type", "fail", "guard"}
 EXPECT_KEYS = {"rc", "stdout_contains", "stdout_regex", "stdout_not_regex"}
 
 # checks that address a managed host and therefore need host/hosts
@@ -93,6 +95,8 @@ def _validate_assertions(c: dict, where: str) -> None:
     unknown = set(c) - _allowed_keys(c["type"])
     if unknown:
         raise MissionError(f"{where}: unknown keys {sorted(unknown)}")
+    if c.get("guard", True) is not True:
+        raise MissionError(f"{where}: guard: can only be true (leave it out otherwise)")
     expect = c.get("expect", {})
     if "expect" in c:
         if not isinstance(expect, dict) or not expect:

@@ -157,6 +157,7 @@ checks:
   - id: nothing-reached-the-server
     desc: "the refused path was never created on the box"
     type: file_absent
+    guard: true
     hosts: [all]
     path: /tmp/nimbus-escape.conf
     fail: "dana: the forbidden file exists on a box, which means the refusal happened after something was already shipped. Validate in the action plugin's run() before calling _execute_module — that's the entire reason the guardrail lives on the controller."

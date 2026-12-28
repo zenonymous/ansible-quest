@@ -62,6 +62,12 @@ explainer: |
   ansible-galaxy collection install -r requirements.yml
   ```
 
+  Don't be surprised if that answers *"Nothing to do. All requested
+  collections are already installed"*: the full `ansible` package ships with
+  the popular community collections. A leaner install (`ansible-core`) has
+  none of them, and there this same line does the work. That's why you write
+  the dependency down even when your own machine happens to have it.
+
   Now your control node is *reproducible*: clone + install = identical
   tooling, no "works on dana's machine". (Same file can pin roles from
   Galaxy too, under a `roles:` key.)
@@ -121,8 +127,9 @@ checks:
     pattern: "community\\.general"
     fail: "carol: no requirements.yml declaring community.general. 'It's installed on my machine' is where reproducibility goes to die."
   - id: collection-installed
-    desc: "the collection is actually installed"
+    desc: "the collection is available to Ansible"
     type: local_command
+    guard: true
     cmd: "ansible-galaxy collection list 2>/dev/null | grep -q community.general"
     expect: {rc: 0}
     fail: "carol: ansible-galaxy collection list doesn't show community.general. Run the install against the requirements file — that's the command that makes the file mean something."
@@ -142,6 +149,7 @@ checks:
   - id: idempotent
     desc: "site.yml (now two plays) re-runs clean"
     type: playbook_idempotent
+    guard: true
     playbook: "site.yml"
     inventory: "inventory.yml"
     fail: "dana: re-run not clean. The borrowed module is idempotent — if something changed, it's likely your own additions around it."

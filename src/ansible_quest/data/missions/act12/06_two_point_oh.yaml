@@ -160,14 +160,18 @@ checks:
   - id: outsider-untouched
     desc: "a box outside the estate is not configured"
     type: file_absent
+    guard: true
     host: web01
     path: /etc/nimbus/ship.conf
     fail: "dana: web01 isn't in the export, so it isn't in the estate group and shouldn't be configured. Membership is decided by the plugin, as it has been since mission 1."
   - id: receipt-written-from-the-artifact
     desc: "the packaged callback recorded the run"
     type: local_command
-    cmd: "python3 -c \"import json; d=json.load(open('.nimbus-receipt.json')); assert d['tasks'], d; print('receipt ok')\""
-    timeout: 300
+    cmd: |
+      rm -f .nimbus-receipt.json
+      ANSIBLE_COLLECTIONS_PATH=$PWD/dist/consumer2 ansible-playbook act12/ship.yml || exit 1
+      python3 -c "import json; d=json.load(open('.nimbus-receipt.json')); assert d['tasks'], d; print('receipt ok')"
+    timeout: 600
     expect: {rc: 0, stdout_contains: "receipt ok"}
     fail: "carol: no receipt from the clean-room run. The callback has to be in the artifact too — if it only works from your source tree, it isn't shipped."
   - id: our-own-pin-was-widened
@@ -186,6 +190,7 @@ checks:
   - id: units-and-sanity-green
     desc: "the shipped collection passes units and sanity"
     type: local_command
+    guard: true
     cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test units --target-python default && ansible-test sanity --test pep8 --test yamllint"
     timeout: 900
     expect: {rc: 0}

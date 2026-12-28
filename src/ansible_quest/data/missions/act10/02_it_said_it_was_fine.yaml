@@ -44,16 +44,16 @@ briefing: |
   >
   > **carol:** I need the account audit run against the Silverpine boxes
   > before Friday. Dave's repo has one. I ran it in check mode first,
-  > like a responsible adult, and it exploded.
+  > like a responsible adult, and it said it was fine.
   >
-  > **bob:** exploded how?
+  > **bob:** so it's fine?
   >
-  > **carol:** `'dict object' has no attribute 'stdout'`. In check mode. It
-  > runs fine for real. So the *dry run* is broken and the *real run*
-  > works, which is precisely backwards from every kind of broken I know
-  > how to think about.
+  > **carol:** then I added `--diff`. The file it was about to write says
+  > `accounts=` and then nothing. Blank. Exit code zero, no warnings. The
+  > *real run* writes the right number. So the *dry run* is showing me a
+  > file that would never exist, and calling it a success.
   >
-  > **dana:** that's not backwards, that's check mode being honest about
+  > **dana:** that's not a glitch, that's check mode being honest about
   > what it is. it doesn't simulate your playbook. it runs your playbook
   > with every module told "don't actually do it" — and a module that
   > can't tell whether it would have changed anything just… doesn't run.
@@ -77,18 +77,24 @@ explainer: |
   **`command` and `shell` can't.** Ansible has no idea whether
   `getent passwd | wc -l` is a harmless read or `rm -rf /`, so in check
   mode it refuses to run them at all and marks them **skipped**. That's the
-  safe default, and it's the source of the failure Carol hit:
+  safe default, and it's the source of the blank Carol found:
 
   ```
   TASK [How many accounts are on this box?]
   skipping: [web01]
 
   TASK [Write the audit record]
-  fatal: [web01]: 'dict object' has no attribute 'stdout'
+  +host=web01
+  +accounts=
+  changed: [web01]
   ```
 
-  The register variable *exists* — it's `{"changed": false, "skipped": true}`
-  — it just has no `stdout`, because nothing ran.
+  The register variable *exists*, but its `stdout` is an empty string,
+  because nothing ran. The next task templates that emptiness into the file
+  and reports success. (Older Ansible versions left `stdout` out entirely, so
+  the same playbook died with *'dict object' has no attribute 'stdout'*. You
+  will still meet that error in the wild. It's the same cause, and at least it
+  was loud.)
 
   **`check_mode: false` opts a task back in.** Use it on tasks you know are
   read-only:
@@ -131,7 +137,7 @@ explainer: |
   it.
 
 objectives:
-  - "`ansible-playbook legacy/silverpine-ops/audit.yml --check` exits 0 and reaches every task"
+  - "`ansible-playbook legacy/silverpine-ops/audit.yml --check` runs every task and sees the real account count, not a blank"
   - "Fix it by making the read-only probe run in check mode — not by removing the probe or hard-coding the number"
   - "The real run writes `/etc/nimbus/audit.txt` with `host=` and `accounts=` — the box's actual account count"
   - "The probe must still report no change, in both modes"
@@ -139,7 +145,7 @@ objectives:
 
 hints:
   - "Run it both ways and compare which tasks execute: `ansible-playbook legacy/silverpine-ops/audit.yml --check` against the plain run. The task that says `skipping:` in one and `ok:` in the other is your culprit — and it's skipped because Ansible can't know whether a shell command is safe."
-  - "The fix is one line on the probe task: `check_mode: false`, meaning 'run this even in a dry run, because reading is safe'. Keep `changed_when: false` next to it. Don't reach for `ignore_errors` on the task that fails — that makes the dry run pass while still being blind, which is worse than the failure."
+  - "The fix is one line on the probe task: `check_mode: false`, meaning 'run this even in a dry run, because reading is safe'. Keep `changed_when: false` next to it. Don't paper over the blank with a `default()` in the template: the dry run would still be blind, it would just look tidier."
   - |
     The probe, repaired:
     ```yaml
@@ -155,12 +161,14 @@ hints:
 
 checks:
   - id: dry-run-is-honest
-    desc: "the audit playbook survives a dry run"
+    desc: "the dry run sees the real account count on both boxes"
     type: local_command
-    cmd: "ansible-playbook legacy/silverpine-ops/audit.yml --check"
+    cmd: |
+      out=$(ANSIBLE_CALLBACK_RESULT_FORMAT=json ansible-playbook legacy/silverpine-ops/audit.yml --check -v) || { echo "$out"; exit 1; }
+      echo "$out" | grep -cE '"stdout": "[[:space:]]*[0-9]+'
     timeout: 300
-    expect: {rc: 0}
-    fail: "carol: `--check` still fails. In a dry run Ansible refuses to execute shell/command tasks, so the registered variable has no stdout by the time the next task templates it. One line on the probe fixes it."
+    expect: {rc: 0, stdout_regex: "^([2-9]|[1-9][0-9]+)$"}
+    fail: "carol: `--check` still works with a blank where the account count should be (or fails outright). In a dry run Ansible refuses to execute shell/command tasks, so the registered variable is empty by the time the next task templates it. One line on the probe fixes it."
   - id: dry-run-reaches-every-task
     desc: "no task is skipped in the dry run"
     type: local_command
@@ -186,6 +194,7 @@ checks:
   - id: audit-is-idempotent
     desc: "running the audit twice changes nothing"
     type: playbook_idempotent
+    guard: true
     playbook: "legacy/silverpine-ops/audit.yml"
     timeout: 600
     fail: "dana: not changed=0 on the second run. Same accounts, same file — if it churns, the content isn't stable (a stray newline from the probe is the classic; `| trim` it)."
@@ -203,16 +212,16 @@ solution: |
   ```
 
   ```bash
-  ansible-playbook legacy/silverpine-ops/audit.yml --check          # now exits 0
-  ansible-playbook legacy/silverpine-ops/audit.yml --check --diff   # and shows the file
+  ansible-playbook legacy/silverpine-ops/audit.yml --check          # nothing skipped any more
+  ansible-playbook legacy/silverpine-ops/audit.yml --check --diff   # and the count is real
   ansible-playbook legacy/silverpine-ops/audit.yml
   ```
 
-  **Commentary.** The instinct when a dry run fails is to fix the dry run —
-  `ignore_errors`, a `default('')`, a `when: not ansible_check_mode` guard on
-  the task that blew up. All three make `--check` pass. None make it *mean*
-  anything: you'd have a green dry run that never evaluated the code the
-  real run will execute.
+  **Commentary.** The instinct when a dry run looks wrong is to tidy the dry
+  run: a `default('unknown')` in the template, or a `when: not
+  ansible_check_mode` guard on the task that wrote the blank. Both make the
+  output prettier. Neither makes it *mean* anything: you'd have a dry run
+  that never evaluated the code the real run will execute.
 
   `check_mode: false` goes the other way. It makes the dry run do *more* —
   the read that was being skipped — so that both modes follow the same path
@@ -226,8 +235,8 @@ solution: |
   trusts a dry run.
 
 debrief: |
-  > **carol:** dry run's green, and `--diff` showed me the file contents
-  > before anything touched a box. I ran that in front of Meridian's
+  > **carol:** the dry run shows the real number now, and `--diff` put the
+  > file in front of me before anything touched a box. I ran that in front of Meridian's
   > reviewer this morning. she asked if we could do that for every change.
   >
   > **dana:** we can. that's the point of it.

@@ -82,12 +82,14 @@ checks:
   - id: ansible-installed
     desc: "Ansible is installed on the control node"
     type: local_command
+    guard: true
     cmd: "ansible --version"
     expect: {rc: 0, stdout_contains: "core"}
     fail: "dana: `ansible --version` doesn't work on your workstation. Did setup.sh finish? Try `quest doctor`."
   - id: localhost-pong
     desc: "ansible can ping localhost (module plumbing works)"
     type: local_command
+    guard: true
     cmd: "ansible localhost -m ping"
     expect: {rc: 0, stdout_contains: "pong"}
     fail: "dana: `ansible localhost -m ping` should answer pong. If it errors, read the message — Ansible's errors are wordy but honest."

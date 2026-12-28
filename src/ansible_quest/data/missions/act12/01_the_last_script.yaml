@@ -169,12 +169,14 @@ checks:
   - id: outsiders-untouched
     desc: "boxes outside the estate get nothing"
     type: file_absent
+    guard: true
     host: web01
     path: /etc/nimbus/tier.conf
     fail: "dana: web01 isn't in the Silverpine export, so it isn't in the estate group and shouldn't be configured. If it was, the play is targeting something broader than the group."
   - id: existing-inventory-still-works
     desc: "the docker and constructed sources beside it still function"
     type: local_command
+    guard: true
     cmd: "ansible-inventory --list | python3 -c \"import json,sys; d=json.load(sys.stdin); hv=d['_meta']['hostvars']; assert 'web01' in hv and hv['web01'].get('ansible_port'), 'docker inventory lost'; print('sources ok')\""
     timeout: 300
     expect: {rc: 0, stdout_contains: "sources ok"}

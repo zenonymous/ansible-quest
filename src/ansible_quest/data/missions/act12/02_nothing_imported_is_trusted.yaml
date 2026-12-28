@@ -159,6 +159,7 @@ checks:
   - id: never-evaluated-anywhere
     desc: "no box has an evaluated version of the injected expression"
     type: command
+    guard: true
     hosts: [all]
     cmd: "! grep -q '^tier=42$' /etc/nimbus/tier-report.conf"
     expect: {rc: 0}

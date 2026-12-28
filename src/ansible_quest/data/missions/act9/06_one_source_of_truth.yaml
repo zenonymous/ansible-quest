@@ -201,6 +201,7 @@ checks:
   - id: outsiders-have-no-card
     desc: "boxes outside the export still get none"
     type: file_absent
+    guard: true
     host: web01
     path: /etc/nimbus/estate.conf
     fail: "dana: web01 isn't in the Silverpine export and shouldn't have an estate card. Composition mustn't quietly widen what the data said."

@@ -129,6 +129,7 @@ checks:
   - id: ssh-still-up
     desc: "ssh survived your hardening (both boxes)"
     type: service_active
+    guard: true
     hosts: [web01, db01]
     service: ssh
     fail: "dana: sshd is DOWN on a box. Congratulations, the botnet can't get in and NEITHER CAN WE. `quest reset` rebuilds the fleet; then check your sshd_config lines for typos before the restart task."

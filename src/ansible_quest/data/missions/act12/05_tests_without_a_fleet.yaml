@@ -150,23 +150,29 @@ checks:
     desc: "breaking to_ini's sorting turns the suite red"
     type: local_command
     cmd: |
-      cd collections/ansible_collections/nimbus/infra
+      cd collections/ansible_collections/nimbus/infra || exit 1
+      if ! ansible-test units --target-python default >/dev/null 2>&1; then
+          echo "the suite is not green to begin with"; exit 1
+      fi
       cp plugins/filter/to_ini.py /tmp/nimbus-to-ini.bak
       trap 'cp /tmp/nimbus-to-ini.bak plugins/filter/to_ini.py' EXIT
-      python3 - <<'EOF'
-      import pathlib
-      p = pathlib.Path('plugins/filter/to_ini.py')
-      s = p.read_text()
-      assert 'sorted(mapping)' in s, 'expected sorted(mapping) in to_ini'
-      p.write_text(s.replace('sorted(mapping)', 'list(mapping)'))
+      cat >> plugins/filter/to_ini.py <<'EOF'
+
+
+      _in_order = to_ini
+
+
+      def to_ini(*args, **kwargs):
+          return "\n".join(reversed(_in_order(*args, **kwargs).split("\n")))
       EOF
       ! ansible-test units --target-python default >/dev/null 2>&1
     timeout: 900
     expect: {rc: 0}
-    fail: "dana: I removed the `sorted()` from to_ini and your test suite stayed green. That means nothing in it asserts the ordering — which was the whole reason the filter exists. A test that passes whatever the code does is decoration."
+    fail: "dana: I made to_ini return its lines in the wrong order and your test suite stayed green (or it wasn't green to begin with). That means nothing in it asserts the ordering — which was the whole reason the filter exists. A test that passes whatever the code does is decoration."
   - id: sanity-still-green
     desc: "the new test files don't break sanity"
     type: local_command
+    guard: true
     cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint"
     timeout: 900
     expect: {rc: 0}

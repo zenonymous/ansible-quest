@@ -132,6 +132,7 @@ checks:
   - id: psql-not-on-web
     desc: "postgresql-client correctly ABSENT from web boxes"
     type: command
+    guard: true
     hosts: [web01, web02]
     cmd: "dpkg-query -W postgresql-client 2>/dev/null; test $? -ne 0"
     expect: {rc: 0}

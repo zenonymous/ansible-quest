@@ -136,6 +136,7 @@ checks:
   - id: idempotent
     desc: "site.yml still re-runs clean"
     type: playbook_idempotent
+    guard: true
     playbook: "site.yml"
     inventory: "inventory.yml"
     fail: "dana: changed≠0 on re-run. New variables, same physics."

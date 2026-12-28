@@ -175,6 +175,7 @@ checks:
   - id: sanity-still-clean
     desc: "ansible-test sanity passes on the shipped collection"
     type: local_command
+    guard: true
     cmd: "cd collections/ansible_collections/nimbus/infra && ansible-test sanity --test pep8 --test yamllint"
     timeout: 900
     expect: {rc: 0}

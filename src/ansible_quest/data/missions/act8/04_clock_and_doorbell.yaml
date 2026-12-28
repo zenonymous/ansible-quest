@@ -246,6 +246,7 @@ checks:
   - id: deploy-still-idempotent
     desc: "deploying the whole self-healing system twice changes nothing"
     type: playbook_idempotent
+    guard: true
     playbook: "act8/publish.yml"
     timeout: 600
     fail: "dana: publish.yml lost its idempotence when it grew. Unit files deployed with `copy` are idempotent by content; the usual culprits are a handler firing every run or a `command` that got added without a guard."

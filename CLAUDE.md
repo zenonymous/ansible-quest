@@ -142,10 +142,12 @@ README's Troubleshooting and mission-author sections.
 
 ## Seven traps mission content falls into (none visible in the YAML)
 
-1. **A check Debian already satisfies proves nothing.** The autoplayer's
-   negative gate only needs *one* failing pre-solution check, so another can be
-   vacuous. If the objective is "turn X off" and Debian ships X off, stage the
-   opposite (in `setup:` or the base image).
+1. **A check Debian already satisfies proves nothing.** If the objective is
+   "turn X off" and Debian ships X off, stage the opposite (in `setup:` or the
+   base image). Autoplay fails on any check that passes before the solution,
+   unless it carries `guard: true`: meant to pass from the start and only fail
+   if the player breaks something ("sshd survived", "web03 was left alone").
+   Never add the label just to silence autoplay.
 2. **Probe the same source the fact does** (the `nproc` case above).
 3. **The campaign is stateful.** An earlier mission can break a later one from
    a distance — e.g. once an `ansible.cfg` makes `inventory` a *directory*,

@@ -193,6 +193,7 @@ checks:
   - id: sudoers-still-parse
     desc: "visudo -c: the whole sudoers config still parses on every box"
     type: command
+    guard: true
     hosts: [all]
     cmd: "visudo -c"
     expect: {rc: 0}

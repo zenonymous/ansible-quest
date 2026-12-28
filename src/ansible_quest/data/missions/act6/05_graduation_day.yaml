@@ -148,6 +148,7 @@ checks:
   - id: vault-hygiene
     desc: "the db password lives ONLY in vault ciphertext"
     type: workspace_scan_absent
+    guard: true
     pattern: "n1mbus-serieA-db-pw"
     fail: "carol: the capstone secret is in a plaintext repo file. On GRADUATION DAY. Vault it (inventory/group_vars/web/vault.yml), scrub the plaintext, breathe."
   - id: secret-deployed-locked
@@ -220,6 +221,7 @@ checks:
   - id: site-idempotent
     desc: "site.yml converges the whole company and re-runs clean"
     type: playbook_idempotent
+    guard: true
     playbook: "site.yml"
     timeout: 900
     fail: "dana: site.yml must own the entire company at changed=0 on re-run. Whichever task fidgets, you've debugged its species before."

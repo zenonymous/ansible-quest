@@ -93,6 +93,7 @@ checks:
   - id: motd-root-owned
     desc: "/etc/motd is owned by root (escalation actually happened)"
     type: file_stat
+    guard: true
     hosts: [all]
     path: /etc/motd
     owner: root

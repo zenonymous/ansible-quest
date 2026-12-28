@@ -205,6 +205,7 @@ checks:
   - id: maintenance-respected
     desc: "web03 is in a maintenance window and was left alone"
     type: command
+    guard: true
     host: web03
     cmd: "systemctl is-active nimbus-agent; test \"$(systemctl is-active nimbus-agent)\" != active"
     expect: {rc: 0}
@@ -212,6 +213,7 @@ checks:
   - id: maintenance-is-silent
     desc: "the box under maintenance appears in no log at all"
     type: command
+    guard: true
     host: monitor01
     cmd: "! grep -q web03 /var/log/nimbus/escalations.log /var/log/nimbus/heal-audit.log 2>/dev/null"
     expect: {rc: 0}

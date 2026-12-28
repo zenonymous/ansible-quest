@@ -172,7 +172,22 @@ checks:
   - id: no-cat-in-sight
     desc: "the box's own file was read with a module, not scraped"
     type: local_command
-    cmd: "! grep -qE '(command|shell):.*cat .*/etc/silverpine' act9/provenance.yml"
+    cmd: |
+      python3 - <<'EOF'
+      import re, yaml
+      def walk(node):
+          if isinstance(node, dict):
+              for key, value in node.items():
+                  text = str(value)
+                  if (str(key).split('.')[-1] in ('command', 'shell', 'raw')
+                          and '/etc/silverpine' in text and re.search(r'\bcat\b', text)):
+                      raise SystemExit('shells out to cat: ' + text)
+                  walk(value)
+          elif isinstance(node, list):
+              for item in node:
+                  walk(item)
+      walk(yaml.safe_load(open('act9/provenance.yml')))
+      EOF
     expect: {rc: 0}
     fail: "dana: you're shelling out to `cat` for the node-id. It works, and it's the habit that makes playbooks unreadable and non-idempotent — `slurp` is the module that exists for exactly this. (Reading a file on the target is a module's job; reading one in your repo is a lookup's.)"
   - id: provenance-is-idempotent

@@ -417,6 +417,9 @@ def _check_ansible_ping(check: dict, workspace: Path) -> tuple[bool, str]:
     out = proc.stdout + proc.stderr
     if proc.returncode != 0 or "UNREACHABLE" in out or "FAILED" in out:
         return False, f"ansible ping failed:\n{_snip(out, 600)}"
+    # Matching no servers at all (a missing inventory file, say) exits 0 too.
+    if '"ping": "pong"' not in out:
+        return False, f"no server answered: nothing matches {pattern!r}\n{_snip(out, 600)}"
     return True, ""
 
 

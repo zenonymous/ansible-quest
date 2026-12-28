@@ -142,14 +142,15 @@ checks:
     fail: "dana: the role isn't at collections/ansible_collections/nimbus/infra/roles/nimbus_motd/. Moving a role into a collection changes nothing inside the role — same tasks/, same defaults/ — only where it lives and how playbooks name it."
   - id: fqcn-actually-applies-it
     desc: "the fleet gets its MOTD via the fully-qualified role name"
-    type: file_contains
+    type: command
     hosts: [all]
-    path: /etc/motd
-    patterns: ["\\S"]
-    fail: "bob: a box has no MOTD, so the role didn't run. If the play errored with 'the role nimbus.infra.nimbus_motd was not found', the collection isn't on the path yet — fix that before blaming the role."
+    cmd: "test -s /etc/motd && ! grep -q 'Debian GNU/Linux' /etc/motd"
+    expect: {rc: 0}
+    fail: "bob: a box still has no MOTD, or shows the one Debian shipped, so the role didn't run. If the play errored with 'the role nimbus.infra.nimbus_motd was not found', the collection isn't on the path yet — fix that before blaming the role."
   - id: bundled-collections-still-work
     desc: "adding our collection didn't hide anyone else's"
     type: local_command
+    guard: true
     cmd: "ansible-doc -t module community.general.timezone"
     timeout: 300
     expect: {rc: 0}

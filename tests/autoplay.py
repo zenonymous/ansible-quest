@@ -213,8 +213,17 @@ def play(mission, workspace: Path, skip_negative: bool) -> None:
         if not failed:
             die(f"{mission.id}: ALL checks passed on an untouched fleet — "
                 f"this mission validates nothing!")
+        guards = {c["id"] for c in mission.checks if c.get("guard")}
+        empty = [r.id for r in results if r.passed and r.id not in guards]
+        if empty:
+            die(f"{mission.id}: already pass on an untouched fleet: {', '.join(empty)}. "
+                f"They prove nothing about the player's work. Fix them, or mark them "
+                f"`guard: true` if they only watch for something breaking.")
+        for r in failed:
+            if r.id in guards:
+                log(f"    note: {r.id} is marked as a guard but fails before the solution")
         log(f"    negative ok: {len(failed)}/{len(results)} checks correctly fail "
-            f"pre-solution (e.g. {failed[0].id})")
+            f"pre-solution (e.g. {failed[0].id}), the rest are guards")
 
     apply_autoplay(mission, workspace)
 

@@ -13,7 +13,6 @@ Reports from real players outrank everything below.
 
 | Item | Why it matters |
 |---|---|
-| **Find checks that prove nothing** | Autoplay only confirms that *one* check per mission fails before you start. List every check that already passes, then fix it or mark it as an intentional guard. |
 | **Stop timed-out commands inside the servers** | A check that times out may leave its command running in the container, where it could disturb the checks after it. |
 | **Notice an outdated base image** | After an update, the game can silently keep using servers built from the old Dockerfile. It should tell you to re-run `setup.sh`. |
 | **Make contributing easy** | A short contributor guide, issue templates (including "I'm stuck on a mission") and private vulnerability reporting. |
@@ -37,6 +36,13 @@ Reports from real players outrank everything below.
   missions. It overlaps with acts 5 and 9, so it has to earn its place.
 
 ## Done
+
+**In the next release**
+
+- Every check that passes before you start has been reviewed. The ones that
+  proved nothing are fixed, act 12 no longer rejects a correct filter written in
+  a different style, and three act 10 and 11 stories now match what Ansible
+  really does. Autoplay stops new empty checks from slipping in.
 
 **0.2.0**
 

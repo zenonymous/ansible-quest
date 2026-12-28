@@ -201,6 +201,7 @@ checks:
   - id: start-at-task-works
     desc: "--start-at-task runs the marker and skips everything before it"
     type: local_command
+    guard: true
     cmd: "ansible-playbook legacy/silverpine-ops/migrate.yml --start-at-task='Migration marker'"
     timeout: 300
     expect:
@@ -210,6 +211,7 @@ checks:
   - id: no-debugger-committed
     desc: "no debugger scaffolding was left in the playbook"
     type: local_command
+    guard: true
     cmd: "! grep -q 'debugger:' legacy/silverpine-ops/migrate.yml"
     expect: {rc: 0}
     fail: "carol: there's a `debugger:` line still in the playbook. That's a breakpoint committed to production — the next unattended failure waits for a human instead of failing. Use it, then remove it."

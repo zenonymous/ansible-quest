@@ -198,6 +198,7 @@ checks:
   - id: claimed-box-untouched
     desc: "web03 is claimed by a human and was left alone"
     type: command
+    guard: true
     host: web03
     cmd: "test \"$(systemctl is-active nimbus-agent)\" != active"
     expect: {rc: 0}
@@ -205,8 +206,9 @@ checks:
   - id: claimed-box-silent
     desc: "the claimed box appears in no log, central or local"
     type: command
-    host: monitor01
-    cmd: "! grep -q web03 /var/log/nimbus/escalations.log /var/log/nimbus/heal-audit.log 2>/dev/null"
+    guard: true
+    hosts: [monitor01, web03]
+    cmd: "! grep -q web03 /var/log/nimbus/escalations.log /var/log/nimbus/heal-audit.log /var/log/nimbus/selfheal.log 2>/dev/null"
     expect: {rc: 0}
     fail: "dana: web03 shows up in a log. A box under maintenance isn't an incident and isn't an escalation — it's a box we're deliberately not managing. Silence is the correct output."
   - id: hopeless-escalated
@@ -259,6 +261,7 @@ checks:
   - id: brakes-survive-the-clock
     desc: "the claimed box is still untouched after a full tick of the clock"
     type: command
+    guard: true
     host: web03
     cmd: "test \"$(systemctl is-active nimbus-agent)\" != active && sleep 40 && test \"$(systemctl is-active nimbus-agent)\" != active && echo still-mine"
     timeout: 120

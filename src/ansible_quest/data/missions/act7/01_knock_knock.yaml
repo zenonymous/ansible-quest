@@ -196,6 +196,7 @@ checks:
   - id: sshd-alive
     desc: "and sshd survived its own hardening, everywhere"
     type: service_active
+    guard: true
     hosts: [all]
     service: ssh
     fail: "dana: sshd is DOWN on a box after the hardening play. This is exactly what validate: exists to prevent — check `systemctl status ssh` output and whatever your drop-in fed it."

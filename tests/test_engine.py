@@ -424,6 +424,24 @@ def test_expect_means_the_same_locally_and_remotely(tmp_path, monkeypatch):
             assert checks.run_check(check, m, tmp_path).passed is want, (where, host)
 
 
+def test_ping_needs_a_server_to_answer(tmp_path, monkeypatch):
+    """`ansible all -m ping` with no matching hosts exits 0."""
+    check = {"id": "p", "desc": "d", "fail": "f", "type": "ansible_ping"}
+    for out, want in (('web01 | SUCCESS => {\n    "ping": "pong"\n}', True),
+                      ("[WARNING]: provided hosts list is empty", False)):
+        monkeypatch.setattr(checks, "_local_run", lambda *a, **k:
+                            subprocess.CompletedProcess(a, 0, out, ""))
+        assert checks.run_check(check, _mission_stub(), tmp_path).passed is want
+
+
+def test_guard_is_true_or_absent():
+    check = {"id": "g", "type": "ansible_ping"}
+    missions._validate_assertions({**check, "guard": True}, "x")
+    for bad in (False, "yes", None):
+        with pytest.raises(missions.MissionError):
+            missions._validate_assertions({**check, "guard": bad}, "x")
+
+
 # ---------------------------------------------------------------- cli
 
 def _quest(monkeypatch, capsys, *argv):

@@ -181,6 +181,7 @@ checks:
   - id: base-lives-in-the-inventory
     desc: "the house policy is inventory data, not numbers typed into the play"
     type: local_command
+    guard: true
     cmd: "ansible-inventory --host cache01 | python3 -c \"import json,sys; d=json.load(sys.stdin); b=d['nimbus_policy_base']; assert b['backup']=='nightly' and b['limits']['timeout']==30, b; print('base ok')\""
     timeout: 300
     expect: {rc: 0, stdout_contains: "base ok"}

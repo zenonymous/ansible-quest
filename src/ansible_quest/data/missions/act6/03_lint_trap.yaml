@@ -20,6 +20,18 @@ workspace_files:
           apt: name=cron state=latest
         - shell: service cron start || true
 
+setup:
+  - host: web01
+    cmd: "systemctl disable --now cron"
+  - host: web02
+    cmd: "systemctl disable --now cron"
+  - host: web03
+    cmd: "systemctl disable --now cron"
+  - host: db01
+    cmd: "systemctl disable --now cron"
+  - host: lb01
+    cmd: "systemctl disable --now cron"
+
 art: |2
         «bright_black»\/\/\/\/\/\/\/\/\/\«/»
        «bright_red»>«/»                   «bright_red»<«/»
@@ -136,9 +148,10 @@ checks:
     fail: "carol: /etc/cron.d files need root:root 0644 — cron silently IGNORES files with weird permissions. Silent ignoring. In a scheduler. Add mode/owner to the copy."
   - id: cron-running
     desc: "cron service is running and enabled fleet-wide"
-    type: service_active
+    type: command
     hosts: [all]
-    service: cron
+    cmd: "systemctl is-active cron && systemctl is-enabled cron"
+    expect: {rc: 0}
     fail: "dana: cron isn't running somewhere — Gerald's `service cron start || true` at least TRIED. service module, started + enabled."
   - id: idempotent
     desc: "the rehabilitated playbook re-runs clean"

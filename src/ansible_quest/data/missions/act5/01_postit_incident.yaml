@@ -117,6 +117,7 @@ checks:
   - id: no-plaintext-anywhere
     desc: "the secret exists in NO plaintext file in the repo"
     type: workspace_scan_absent
+    guard: true
     pattern: "hunter2-nimbus-9000"
     fail: "carol: I grepped your workspace and found the password IN PLAINTEXT. That's the post-it with extra steps. It may only live inside the vault file. (Check stray act5 scratch files and editor backups.)"
   - id: secret-deployed

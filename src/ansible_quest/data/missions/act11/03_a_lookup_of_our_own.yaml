@@ -146,6 +146,7 @@ checks:
   - id: outsiders-not-marked
     desc: "boxes outside the estate get nothing"
     type: file_absent
+    guard: true
     host: web01
     path: /etc/nimbus/in-estate.txt
     fail: "dana: web01 isn't in the Silverpine export and shouldn't be marked. The whole point of the lookup is that membership is decided in one place — if the play is marking everything it can reach, the lookup isn't driving it."
