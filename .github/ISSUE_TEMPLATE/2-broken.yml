@@ -1,0 +1,47 @@
+name: Something is broken
+description: Setup fails, a command crashes, or a check rejects work that is correct.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If setup or the servers fail, the [troubleshooting section](https://github.com/zenonymous/ansible-quest#troubleshooting) covers the common causes.
+
+        **This will be public.** Remove your username, hostname and anything else private from what you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the command you ran. If it happened during a mission, give its number.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What did it print?
+      description: Paste the whole output. It is shown as plain text, so no formatting is needed.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version?
+      description: Run `git describe --tags` in your `ansible-quest` folder.
+      placeholder: v0.2.1
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: What are you running it on?
+      description: Your Linux version, and whether it's a normal machine, a VM or a container. Only Debian 13 is tested.
+      placeholder: Debian 13 in a Proxmox container
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does `quest doctor` say?
+      description: Leave this empty if `quest` isn't installed yet. The output contains your home folder's path, which usually includes your username.
+      render: text

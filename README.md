@@ -310,7 +310,9 @@ after adding or removing one.
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for what's planned. Bug reports and "I'm stuck"
-reports are welcome as [issues](https://github.com/zenonymous/ansible-quest/issues).
+reports are welcome as [issues](https://github.com/zenonymous/ansible-quest/issues/new/choose).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to send a change, and
+[SECURITY.md](SECURITY.md) how to report a security problem privately.
 
 ## License
 

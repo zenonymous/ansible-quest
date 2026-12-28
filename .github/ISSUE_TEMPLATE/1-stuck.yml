@@ -1,0 +1,53 @@
+name: I'm stuck on a mission
+description: You can't get past a check, or the story, objectives or hints don't make sense.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Being stuck is useful feedback, even if the mistake turns out to be yours.
+
+        **This will be public.** Remove your username, hostname and anything else private from what you paste.
+  - type: input
+    id: mission
+    attributes:
+      label: Which mission?
+      description: The number is shown by `quest status`.
+      placeholder: "5.3"
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What does `quest check` say?
+      description: Paste the whole output. It is shown as plain text, so no formatting is needed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried?
+      description: Paste the playbook or file you think matters, and say what you expected to happen.
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: How far did you get with the built-in help?
+      options:
+        - I haven't used the hints
+        - I used some of the hints
+        - I used all three hints
+        - I looked at the solution, and it doesn't work either
+        - I looked at the solution, but I don't understand it
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version?
+      description: Run `git describe --tags` in your `ansible-quest` folder.
+      placeholder: v0.2.1
+    validations:
+      required: true

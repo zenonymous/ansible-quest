@@ -15,7 +15,6 @@ Reports from real players outrank everything below.
 |---|---|
 | **Stop timed-out commands inside the servers** | A check that times out may leave its command running in the container, where it could disturb the checks after it. |
 | **Notice an outdated base image** | After an update, the game can silently keep using servers built from the old Dockerfile. It should tell you to re-run `setup.sh`. |
-| **Make contributing easy** | A short contributor guide, issue templates (including "I'm stuck on a mission") and private vulnerability reporting. |
 
 ## Next: current tooling (0.3.0)
 
@@ -36,6 +35,11 @@ Reports from real players outrank everything below.
   missions. It overlaps with acts 5 and 9, so it has to earn its place.
 
 ## Done
+
+**Since 0.2.1**
+
+- A contributor guide, issue forms (including "I'm stuck on a mission") and a
+  private way to report security problems.
 
 **0.2.1**
 
