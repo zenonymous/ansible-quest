@@ -1,6 +1,6 @@
 # Roadmap
 
-Where Ansible Quest is heading after 0.2.0. This is a spare-time project, so
+Where Ansible Quest is heading after 0.2.1. This is a spare-time project, so
 there are no dates: **Now** is what gets worked on first, **Next** follows it,
 and **Later** depends on what players say. The order can change.
 
@@ -37,7 +37,7 @@ Reports from real players outrank everything below.
 
 ## Done
 
-**In the next release**
+**0.2.1**
 
 - Every check that passes before you start has been reviewed. The ones that
   proved nothing are fixed, act 12 no longer rejects a correct filter written in
