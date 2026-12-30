@@ -1,22 +1,15 @@
 # Roadmap
 
 Where Ansible Quest is heading after 0.2.1. This is a spare-time project, so
-there are no dates: **Now** is what gets worked on first, **Next** follows it,
-and **Later** depends on what players say. The order can change.
+there are no dates: **Now** is what gets worked on first, and **Later** depends
+on what players say. The order can change.
 
 The campaign itself is complete, so the focus is on making it trustworthy and
 easy to run for people who didn't build it. Found a bug, or got stuck on a
 mission? [Open an issue](https://github.com/zenonymous/ansible-quest/issues).
 Reports from real players outrank everything below.
 
-## Now: make every check count (0.2.x)
-
-| Item | Why it matters |
-|---|---|
-| **Stop timed-out commands inside the servers** | A check that times out may leave its command running in the container, where it could disturb the checks after it. |
-| **Notice an outdated base image** | After an update, the game can silently keep using servers built from the old Dockerfile. It should tell you to re-run `setup.sh`. |
-
-## Next: current tooling (0.3.0)
+## Now: current tooling (0.3.0)
 
 | Item | Why it matters | Depends on |
 |---|---|---|
@@ -36,8 +29,12 @@ Reports from real players outrank everything below.
 
 ## Done
 
-**Since 0.2.1**
+**0.2.2**
 
+- A check that runs out of time now really stops on the server, so it can't
+  disturb the checks after it.
+- `quest doctor` shows the game's version, and the game tells you when the
+  servers' base image is out of date.
 - A contributor guide, issue forms (including "I'm stuck on a mission") and a
   private way to report security problems.
 

@@ -493,6 +493,8 @@ def run_check(check: dict, mission: Mission, workspace: Path) -> CheckResult:
             ok, detail = handler(check, mission, workspace)
     except subprocess.TimeoutExpired as e:
         ok, detail = False, f"check timed out after {e.timeout:.0f}s"
+    except docker_env.DockerTimeout as e:
+        ok, detail = False, f"check timed out ({e})"
     except Exception as e:  # a broken check must fail loudly, not crash the game
         ok, detail = False, f"validator error: {e}"
     return CheckResult(

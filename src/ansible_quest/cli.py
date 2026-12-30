@@ -6,7 +6,7 @@ import argparse
 import sys
 import time
 
-from . import checks, config, docker_env, missions as missions_mod, ui, update
+from . import __version__, checks, config, docker_env, missions as missions_mod, ui, update
 from .missions import Mission, MissionError
 from .state import NewerStateError, State
 
@@ -110,6 +110,10 @@ def _provision(mission: Mission, state: State) -> None:
     state.env_mission = None
     state.save()
     try:
+        if docker_env.image_outdated():
+            ui.info("[yellow]The servers' base image was built by another version of the "
+                    "game. Run ./setup.sh in your ansible-quest folder to rebuild it, "
+                    "then `quest reset`.[/]")
         docker_env.provision(mission, state.workspace_path, on_progress=ui.progress)
     except docker_env.DockerError as e:
         ui.error(str(e))
@@ -348,14 +352,17 @@ def cmd_env(args) -> None:
 
 
 def cmd_doctor(args) -> None:
+    ui.info(f"Ansible Quest {__version__}")
     ok, msg = docker_env.docker_available()
     ui.info(f"{'✓' if ok else '✗'} docker daemon: {msg}")
     try:
         img = docker_env.image_exists()
+        old = docker_env.image_outdated()
     except docker_env.DockerError:
-        img = False
-    ui.info(f"{'✓' if img else '✗'} base image {config.BASE_IMAGE}"
-            + ("" if img else " — run ./setup.sh"))
+        img = old = False
+    ui.info(f"{'✓' if img and not old else '✗'} base image {config.BASE_IMAGE}"
+            + (" — built by another version, run ./setup.sh" if old
+               else "" if img else " — run ./setup.sh"))
     key = config.ssh_key().exists()
     ui.info(f"{'✓' if key else '✗'} SSH key {config.ssh_key()}"
             + ("" if key else " — run ./setup.sh"))

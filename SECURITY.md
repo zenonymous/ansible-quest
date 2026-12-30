@@ -7,7 +7,7 @@ Please report security problems privately, not in a public issue:
 You need a GitHub account, and only the maintainer can see the report.
 
 Say what an attacker could do, how to reproduce it, and which version you have
-(run `git describe --tags` in your `ansible-quest` folder). This is a spare-time
+(the first line of `quest doctor` shows it). This is a spare-time
 project, so there is no guaranteed response time.
 
 Fixes go into the newest release only. Run `quest update` to get it.

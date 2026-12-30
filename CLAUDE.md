@@ -67,7 +67,9 @@ silently drop an assertion.
 - `checks.py` — the validators. Two families: **remote** checks inspect
   container state via `docker exec` (`pkg`, `service_active`, `file_contains`,
   `http`, `command`, `dynamic_file_contains`, ...) so they can't be fooled and
-  don't depend on the learner's SSH working; **local/process** checks run
+  don't depend on the learner's SSH working; their time limit is enforced
+  inside the container, with SIGTERM first so an `EXIT` trap can clean up, but a
+  nested `timeout` then needs `--foreground`; **local/process** checks run
   against the learner's real artifacts in the workspace (`playbook_idempotent`
   runs their playbook twice and requires `changed=0`; `workspace_scan_absent`
   greps for a plaintext secret; `local_command`/`local_file_*`).

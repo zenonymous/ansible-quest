@@ -121,7 +121,9 @@ fi
 # --- base image --------------------------------------------------------------
 
 say "Building base image $IMAGE (Debian 13 + systemd + sshd)"
-BUILD=(docker build -q -t "$IMAGE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker")
+# The label lets the game notice an image built from another version's files.
+RECIPE="$("$VENV/bin/python" -c 'from ansible_quest import docker_env; print(docker_env.image_recipe())')"
+BUILD=(docker build -q -t "$IMAGE" --label "quest.recipe=$RECIPE" -f "$HERE/docker/Dockerfile.base" "$HERE/docker")
 if ! "${BUILD[@]}" >/dev/null 2>&1; then
     # BuildKit copies the host's /etc/resolv.conf into the build sandbox as-is.
     # If the host's only nameserver is IPv6 (common on Proxmox/LXC), the sandbox

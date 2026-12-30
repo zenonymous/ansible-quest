@@ -8,6 +8,7 @@ Containers are disposable; the learner's workspace is never touched here.
 
 from __future__ import annotations
 
+import hashlib
 import shlex
 import subprocess
 import time
@@ -23,6 +24,10 @@ class DockerError(Exception):
     pass
 
 
+class DockerTimeout(DockerError):
+    """A docker command, or a command inside a container, ran out of time."""
+
+
 def _run(cmd: list[str], timeout: int = 180, check: bool = True) -> subprocess.CompletedProcess:
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
@@ -30,7 +35,7 @@ def _run(cmd: list[str], timeout: int = 180, check: bool = True) -> subprocess.C
     except FileNotFoundError as e:
         raise DockerError(f"command not found: {cmd[0]} — is Docker installed?") from e
     except subprocess.TimeoutExpired as e:
-        raise DockerError(f"timed out: {' '.join(cmd)}") from e
+        raise DockerTimeout(f"timed out: {' '.join(cmd)}") from e
     if check and proc.returncode != 0:
         raise DockerError(
             f"command failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stderr.strip()}")
@@ -52,18 +57,74 @@ def image_exists() -> bool:
     return proc.returncode == 0
 
 
+def image_recipe() -> str:
+    """Fingerprint of the files the base image is built from. setup.sh stores
+    it on the image as a label. Empty if the files aren't there."""
+    source = Path(__file__).resolve().parents[2] / "docker"
+    files = sorted(p for p in source.glob("*") if p.is_file())
+    if not files:
+        return ""
+    h = hashlib.sha256()
+    for p in files:
+        h.update(f"{p.name}\0{p.stat().st_size}\0".encode() + p.read_bytes())
+    return h.hexdigest()
+
+
+def image_outdated() -> bool:
+    """True if the base image exists but was built from other files than the
+    ones in this install: someone updated with git and skipped setup.sh."""
+    proc = _run(["docker", "image", "inspect", "--format",
+                 '{{index .Config.Labels "quest.recipe"}}', config.BASE_IMAGE],
+                timeout=30, check=False)
+    recipe = image_recipe()
+    return proc.returncode == 0 and bool(recipe) and proc.stdout.strip() != recipe
+
+
 def container_name(host: str) -> str:
     return config.CONTAINER_PREFIX + host
+
+
+# Runs $2 for at most $1 seconds *inside* the container. Killing `docker exec`
+# from outside only kills the client: the command would carry on and change the
+# server underneath the checks that come after it.
+#
+# `timeout` asks nicely first, so a command can clean up in an EXIT trap, and
+# kills its process group 5s later. What's left after that is in groups of its
+# own (a nested `timeout`), hence the session sweep:
+# every `docker exec` is its own session.
+_LIMITED = """\
+timeout -k 5 "$1" bash -c "$2"; rc=$?
+if [ $SECONDS -ge "$1" ] && { [ $rc -eq 124 ] || [ $rc -eq 137 ]; }; then
+    kill -KILL $(pgrep -s 0 | grep -vx $$) 2>/dev/null
+    exit 124
+fi
+exit $rc
+"""
+_EXEC_GRACE = 20    # for the clean-up above, before giving up on docker itself
 
 
 def docker_exec(host: str, cmd: str, timeout: int = 60,
                 user: str = "root") -> subprocess.CompletedProcess:
     """Run a shell command inside a fleet container. Used by mission setup and
-    by the validator, so checks never depend on the learner's SSH config."""
-    return _run(
-        ["docker", "exec", "-u", user, container_name(host), "bash", "-c", cmd],
-        timeout=timeout, check=False,
-    )
+    by the validator, so checks never depend on the learner's SSH config.
+
+    Raises DockerTimeout when `timeout` runs out. After Ctrl-C the command is
+    left to finish within that limit: some checks stop a service and put it
+    back, and stopping them halfway would leave it off."""
+    started = time.monotonic()
+    too_slow = DockerTimeout(f"{host}: a command took longer than {timeout}s")
+    try:
+        proc = _run(
+            ["docker", "exec", "-u", user, container_name(host),
+             "bash", "-c", _LIMITED, "quest", str(timeout), cmd],
+            timeout=timeout + _EXEC_GRACE, check=False,
+        )
+    except DockerTimeout:
+        raise too_slow from None
+    # 124 alone is not proof: the command may use `timeout` itself
+    if proc.returncode == 124 and time.monotonic() - started >= timeout:
+        raise too_slow
+    return proc
 
 
 def compose_spec(hosts: list[str]) -> dict:

@@ -609,3 +609,56 @@ def test_snapshot_path_rewrite_leaves_other_bytes_alone(tmp_path, monkeypatch):
     assert ap.restore_snapshot(ms, ms[2], new)
     assert (new / "nimbus" / "win.txt").read_bytes() == \
         body.replace(str(old).encode(), str(new).encode())
+
+
+# ---------------------------------------------------------------- time limits, base image
+
+def _exec_without_docker(monkeypatch):
+    """Run what docker_exec would run in a container right here instead. In its
+    own session, like a real `docker exec`: the clean-up kills by session."""
+    def fake_run(cmd, timeout=180, check=True):
+        inner = cmd[cmd.index("bash"):]
+        return subprocess.run(inner, capture_output=True, text=True, timeout=timeout,
+                              start_new_session=True)
+    monkeypatch.setattr(docker_env, "_run", fake_run)
+
+
+def _remote(cmd: str, timeout: int) -> dict:
+    return {"id": "x", "desc": "d", "type": "command", "host": "web01", "fail": "f",
+            "cmd": cmd, "timeout": timeout, "expect": {"rc": 0}}
+
+
+def test_timed_out_server_command_really_stops(tmp_path, monkeypatch):
+    """Including a nested `timeout`, which puts itself in its own group."""
+    _exec_without_docker(monkeypatch)
+    marker = tmp_path / "marker"
+    result = checks.run_check(
+        _remote(f"timeout 30 bash -c 'sleep 2; touch {marker}'; true", 1), None, tmp_path)
+    assert not result.passed
+    assert result.detail == "check timed out (web01: a command took longer than 1s)"
+    import time
+    time.sleep(2)
+    assert not marker.exists(), "the command outlived its check"
+
+
+def test_timed_out_server_command_can_clean_up(tmp_path, monkeypatch):
+    _exec_without_docker(monkeypatch)
+    marker = tmp_path / "restored"
+    checks.run_check(_remote(f"trap 'touch {marker}' EXIT; sleep 30", 1), None, tmp_path)
+    assert marker.exists()
+
+
+def test_server_command_that_returns_124_is_not_a_timeout(monkeypatch):
+    _exec_without_docker(monkeypatch)
+    proc = docker_env.docker_exec("web01", "echo out; echo err >&2; exit 124", timeout=30)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (124, "out\n", "err\n")
+
+
+@pytest.mark.parametrize("label, rc, outdated", [
+    (None, 0, False), ("", 0, True), ("something else", 0, True), ("", 1, False)])
+def test_image_outdated(monkeypatch, label, rc, outdated):
+    out = docker_env.image_recipe() if label is None else label
+    assert docker_env.image_recipe()
+    monkeypatch.setattr(docker_env, "_run", lambda cmd, **k:
+                        subprocess.CompletedProcess(cmd, rc, out + "\n", ""))
+    assert docker_env.image_outdated() is outdated

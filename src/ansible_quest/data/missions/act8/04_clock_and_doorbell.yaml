@@ -232,15 +232,15 @@ checks:
     host: db01
     cmd: |
       systemctl is-active nimbus-trigger.socket >/dev/null 2>&1 || exit 1
+      # put the clock back whatever happens, or the next check starts without it
+      trap 'systemctl start nimbus-selfheal.timer' EXIT
       systemctl stop nimbus-selfheal.timer
-      timeout 60 bash -c 'while systemctl is-active nimbus-selfheal.service >/dev/null 2>&1; do sleep 1; done'
+      timeout --foreground 60 bash -c 'while systemctl is-active nimbus-selfheal.service >/dev/null 2>&1; do sleep 1; done'
       systemctl stop nimbus-agent
-      timeout 5 curl -s telnet://127.0.0.1:9000 >/dev/null 2>&1 || true
-      timeout 45 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 2; done'
-      rc=$?
-      systemctl start nimbus-selfheal.timer
-      test $rc -eq 0 && systemctl is-active nimbus-agent
-    timeout: 120
+      timeout --foreground 5 curl -s telnet://127.0.0.1:9000 >/dev/null 2>&1 || true
+      timeout --foreground 45 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 2; done' &&
+        systemctl is-active nimbus-agent
+    timeout: 180
     expect: {rc: 0, stdout_regex: "^active$"}
     fail: "marcus: I stopped db01's timer so only the doorbell could answer, broke the agent, and knocked on 9000. Nobody came. The socket must Accept=yes and spawn nimbus-trigger@.service, which starts nimbus-selfheal — check `journalctl -u 'nimbus-trigger*'` right after knocking."
   - id: deploy-still-idempotent

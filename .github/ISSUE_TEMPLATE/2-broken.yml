@@ -27,7 +27,7 @@ body:
     id: version
     attributes:
       label: Which version?
-      description: Run `git describe --tags` in your `ansible-quest` folder.
+      description: The first line of `quest doctor` shows it. If yours doesn't, run `git describe --tags` in your `ansible-quest` folder.
       placeholder: v0.2.1
     validations:
       required: true
