@@ -5,6 +5,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Only the tests move QUEST_HOME: the missions tell players to use the SSH key
+# under ~/.ansible-quest. See CONTRIBUTING.md.
 QUEST_HOME="${QUEST_HOME:-$HOME/.ansible-quest}"
 VENV="$QUEST_HOME/venv"
 BIN_DIR="${QUEST_BIN_DIR:-$HOME/.local/bin}"
@@ -83,7 +85,7 @@ mkdir -p "$QUEST_HOME"
 if [[ ! -x "$VENV/bin/pip" ]]; then
     if [[ -d "$VENV" ]]; then
         [[ -f "$VENV/pyvenv.cfg" ]] || fail "$VENV exists but is not a venv (no pyvenv.cfg).
-Move it aside, or point QUEST_HOME somewhere else, and re-run ./setup.sh"
+Move it aside and re-run ./setup.sh"
         say "Found an incomplete venv at $VENV — rebuilding it"
         rm -rf "$VENV"
     fi

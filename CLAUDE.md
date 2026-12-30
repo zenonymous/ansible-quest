@@ -76,7 +76,9 @@ silently drop an assertion.
   They always get Ansible's results as JSON, whatever the learner's config says.
 - `config.py` — constants (`BASE_IMAGE`, `CONTAINER_PREFIX`, `NETWORK_NAME`,
   `MANAGED_USER=deploy`) and all path resolution (keys off `QUEST_HOME` /
-  `QUEST_WORKSPACE`, both env-overridable).
+  `QUEST_WORKSPACE`; both env-overridable, but only for the tests: missions
+  name `~/.ansible-quest/keys/id_ed25519`, so a moved `QUEST_HOME` needs a moved
+  `HOME`, as autoplay does).
 - `state.py` — progress in `$QUEST_HOME/state.json`. `data/hosts.yaml` — the
   host registry (stable SSH/HTTP ports + group labels, constant across the
   whole campaign so an Act 1 inventory still resolves in Act 6).

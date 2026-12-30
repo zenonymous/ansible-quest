@@ -62,6 +62,11 @@ Playing a single mission from a later act works best after one full
 `tests/e2e.sh all`, which saves the workspace each mission starts from. Without
 that, the first line of output warns you, and a failure may not be your fault.
 
+The code reads two variables, `QUEST_HOME` and `QUEST_WORKSPACE`, so that tests can
+run apart from your own game. They are internal. Playing with a different
+`QUEST_HOME` doesn't work, because the missions point to the SSH key in
+`~/.ansible-quest`.
+
 Can't run the long test? Say so in the pull request. GitHub plays acts 1 and 2 on
 every pull request, and the full campaign is run before each release.
 

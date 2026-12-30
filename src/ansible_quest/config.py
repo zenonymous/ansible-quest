@@ -1,6 +1,7 @@
 """Paths and constants for Ansible Quest.
 
 Everything the engine writes lives under QUEST_HOME (default ~/.ansible-quest).
+That variable is internal, for the tests: the missions name the default path.
 The learner's playbook workspace (default ~/nimbus) is sacred: the engine
 creates it and drops story props into it, but resets never delete anything
 the learner wrote.

@@ -9,11 +9,11 @@ easy to run for people who didn't build it. Found a bug, or got stuck on a
 mission? [Open an issue](https://github.com/zenonymous/ansible-quest/issues).
 Reports from real players outrank everything below.
 
-## Now: loose ends (0.3.x)
+## Now: listening
 
-| Item | Why it matters |
-|---|---|
-| **Settle `QUEST_HOME`** | It should either work everywhere or be documented as internal. |
+Everything planned so far is done. Next up are the problems real players run into,
+so the best way to shape what happens here is to
+[tell us where you got stuck](https://github.com/zenonymous/ansible-quest/issues/new/choose).
 
 ## Later: if players want it
 
