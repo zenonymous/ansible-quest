@@ -67,6 +67,12 @@ done
 Debian 13:  sudo apt-get install -y python3-venv
 Ubuntu:     sudo apt-get install -y python3-venv"
 say "Using $PYTHON"
+TESTED_PYTHON=1
+if ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3,13) else 1)'; then
+    TESTED_PYTHON=0
+    say "Note: this is $("$PYTHON" --version). The tools the missions are tested with need Python 3.13,
+    so you will get older ones. Most of the game should work, but some missions may not."
+fi
 
 # --- venv: quest CLI + ansible + tooling ------------------------------------
 
@@ -93,6 +99,8 @@ fi
 if [[ "${QUEST_UNPINNED:-0}" == 1 ]]; then
     say "QUEST_UNPINNED=1 — installing the newest tool versions pip resolves"
     "$VENV/bin/pip" install --quiet --upgrade -e "$HERE[tooling]"
+elif [[ "$TESTED_PYTHON" == 0 ]]; then
+    "$VENV/bin/pip" install --quiet -e "$HERE[tooling]"    # constraints.txt cannot fit; said so above
 elif ! "$VENV/bin/pip" install --quiet -c "$HERE/constraints.txt" -e "$HERE[tooling]"; then
     say "Could not install the verified tool versions (constraints.txt) on $("$PYTHON" --version)"
     say "Falling back to unpinned versions — run tests/e2e.sh all to check the campaign still passes"

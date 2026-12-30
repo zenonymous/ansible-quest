@@ -28,7 +28,7 @@ something that doesn't fit the [roadmap](ROADMAP.md).
 
 ### Set up
 
-You need the same things as a player: Linux with Docker, and Python 3.10 or newer.
+You need the same things as a player: Linux with Docker, and Python 3.13 or newer.
 Only Debian 13 is tested. The game's servers are **privileged containers**, so use
 a VM if you'd rather keep that isolated.
 

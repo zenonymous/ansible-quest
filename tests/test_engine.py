@@ -17,11 +17,16 @@ from ansible_quest import checks, config, docker_env, missions  # noqa: E402
 from ansible_quest.state import State  # noqa: E402
 
 
+REAL_IMAGE_OUTDATED = docker_env.image_outdated
+
+
 @pytest.fixture(autouse=True)
 def quest_home(tmp_path, monkeypatch):
     monkeypatch.setenv("QUEST_HOME", str(tmp_path / "qhome"))
     monkeypatch.setenv("QUEST_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
+    # asked before every provision; the tests of the real one fake `_run` instead
+    monkeypatch.setattr(docker_env, "image_outdated", lambda: False)
     return tmp_path
 
 
@@ -519,14 +524,12 @@ def test_stale_current_mission_is_an_error_not_a_traceback(monkeypatch, capsys):
     assert code == 2 and "act1-99" in out
 
 
-def test_version_is_the_same_everywhere():
-    """pyproject.toml and __version__ are bumped by hand; a release needs both."""
-    import re
-
+def test_version_is_a_release_number():
+    """`quest update` compares it with the release tags, and ignores anything else."""
     import ansible_quest
-    pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text()
-    declared = re.search(r'^version = "(.+)"$', pyproject, re.M).group(1)
-    assert ansible_quest.__version__ == declared
+    from ansible_quest import update
+    assert update._version(ansible_quest.__version__)
+    assert update._installed_version(update.install_root()) == ansible_quest.__version__
 
 
 def test_every_check_type_has_exactly_one_handler():
@@ -657,6 +660,7 @@ def test_server_command_that_returns_124_is_not_a_timeout(monkeypatch):
 @pytest.mark.parametrize("label, rc, outdated", [
     (None, 0, False), ("", 0, True), ("something else", 0, True), ("", 1, False)])
 def test_image_outdated(monkeypatch, label, rc, outdated):
+    monkeypatch.setattr(docker_env, "image_outdated", REAL_IMAGE_OUTDATED)
     out = docker_env.image_recipe() if label is None else label
     assert docker_env.image_recipe()
     monkeypatch.setattr(docker_env, "_run", lambda cmd, **k:

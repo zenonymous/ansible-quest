@@ -30,9 +30,11 @@ Act 12 All the Way Down          inventory/callback/action plugins, the trust mo
   `docker-compose` binary (Debian's `docker-compose` package is fine —
   the engine auto-detects which is available)
 - Docker usable without sudo (`sudo usermod -aG docker $USER`, then re-login)
-- Python ≥ 3.10 with `venv` (Debian/Ubuntu split the stdlib's `ensurepip` into
-  a separate `python3-venv` package; without it a venv gets created with no
-  `pip` inside it)
+- **Python 3.13 or newer** (Debian 13 has it), with `venv` (Debian/Ubuntu split
+  the stdlib's `ensurepip` into a separate `python3-venv` package; without it a
+  venv gets created with no `pip` inside it). Python 3.10 to 3.12 may work, but
+  Ansible 15 doesn't support it, so you get older tools that the missions aren't
+  tested with
 - ~2 GB disk for the base image and containers
 
 `setup.sh` checks all of this and prints the exact `apt` commands for

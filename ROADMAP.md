@@ -9,13 +9,12 @@ easy to run for people who didn't build it. Found a bug, or got stuck on a
 mission? [Open an issue](https://github.com/zenonymous/ansible-quest/issues).
 Reports from real players outrank everything below.
 
-## Now: current tooling (0.3.0)
+## Now: a sturdier engine (0.3.x)
 
-| Item | Why it matters | Depends on |
-|---|---|---|
-| **Move to Ansible 15 and current tooling** | The pinned versions are getting old, and players should learn on a current release. | A full campaign run |
-| **Test the engine more deeply** | Unit tests cover about half of it. The `quest check` flow and the validators come first. | |
-| **Tidy the loose ends** | One place for the version number, and a `QUEST_HOME` that either works everywhere or is documented as internal. | |
+| Item | Why it matters |
+|---|---|
+| **Test the engine more deeply** | Unit tests cover about half of it. The `quest check` flow and the validators come first. |
+| **Settle `QUEST_HOME`** | It should either work everywhere or be documented as internal. |
 
 ## Later: if players want it
 
@@ -28,6 +27,12 @@ Reports from real players outrank everything below.
   missions. It overlaps with acts 5 and 9, so it has to earn its place.
 
 ## Done
+
+**0.3.0**
+
+- Missions are now played with Ansible 15 and current versions of ansible-lint
+  and Molecule. That needs Python 3.13, which Debian 13 has; older versions may
+  still work, with older tools.
 
 **0.2.2**
 

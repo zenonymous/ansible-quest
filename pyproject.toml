@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ansible-quest"
-version = "0.2.2"
+dynamic = ["version"]
 description = "Ansible Quest — a story-driven, auto-validated Ansible learning game"
 requires-python = ">=3.10"
 license = "GPL-3.0-only"
@@ -30,6 +30,10 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 quest = "ansible_quest.cli:main"
+
+[tool.setuptools.dynamic]
+# the only place it is written down; `quest update` reads it there too
+version = {attr = "ansible_quest.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
