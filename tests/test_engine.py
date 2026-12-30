@@ -620,6 +620,8 @@ def _exec_without_docker(monkeypatch):
     """Run what docker_exec would run in a container right here instead. In its
     own session, like a real `docker exec`: the clean-up kills by session."""
     def fake_run(cmd, timeout=180, check=True):
+        if "inspect" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "true\n", "")
         inner = cmd[cmd.index("bash"):]
         return subprocess.run(inner, capture_output=True, text=True, timeout=timeout,
                               start_new_session=True)

@@ -49,6 +49,8 @@ def _local_env() -> dict:
     env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
     env["ANSIBLE_FORCE_COLOR"] = "0"
     env["ANSIBLE_NOCOLOR"] = "1"
+    # checks read results as JSON; the learner's ansible.cfg may ask for YAML
+    env["ANSIBLE_CALLBACK_RESULT_FORMAT"] = "json"
     env.setdefault("ANSIBLE_PYTHON_INTERPRETER", "auto_silent")
     return env
 
@@ -222,7 +224,10 @@ def _check_file_exists(check: dict, mission: Mission, want_exists: bool) -> tupl
     path = check["path"]
 
     def fn(host):
-        proc = docker_env.docker_exec(host, f"test -e {shlex.quote(path)}")
+        # -L: a link to nowhere is still there, though -e says it isn't
+        p = shlex.quote(path)
+        proc = docker_env.docker_exec(
+            host, f"test -e {p}" if want_exists else f"test -e {p} || test -L {p}")
         exists = proc.returncode == 0
         if exists == want_exists:
             return True, ""
@@ -348,8 +353,14 @@ def _check_dynamic_file_contains(check: dict, mission: Mission) -> tuple[bool, s
             probe = docker_env.docker_exec(host, pair["shell"])
             if probe.returncode != 0:
                 return False, f"probe {pair['shell']!r} failed: {_snip(probe.stderr, 100)}"
-            expected = pair["template"].replace("{out}", probe.stdout.strip())
-            if expected not in content:
+            live = probe.stdout.strip()
+            if not live:
+                return False, f"probe {pair['shell']!r} printed nothing"
+            expected = pair["template"].replace("{out}", live)
+            # whole numbers only: "cpus: 1" is not in "cpus: 16"
+            whole = (("(?<!\\d)" if expected[0].isdigit() else "") + re.escape(expected)
+                     + ("(?!\\d)" if expected[-1].isdigit() else ""))
+            if not re.search(whole, content):
                 return False, (f"{path} should contain {expected!r} "
                                f"(live value from this host), got: {_snip(content, 200)!r}")
         return True, ""
@@ -495,6 +506,8 @@ def run_check(check: dict, mission: Mission, workspace: Path) -> CheckResult:
         ok, detail = False, f"check timed out after {e.timeout:.0f}s"
     except docker_env.DockerTimeout as e:
         ok, detail = False, f"check timed out ({e})"
+    except docker_env.DockerError as e:
+        ok, detail = False, str(e)
     except Exception as e:  # a broken check must fail loudly, not crash the game
         ok, detail = False, f"validator error: {e}"
     return CheckResult(

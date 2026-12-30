@@ -233,10 +233,10 @@ def cmd_check(args) -> None:
         ui.info("[dim]Fix it and run `quest check` again. `quest hint` if you're stuck.[/]")
         sys.exit(1)
     state.mark_complete(mission.id)
-    ui.debrief(mission)
     nxt = missions_mod.next_unplayed(missions, state.completed, after=mission.id)
     state.current = nxt.id if nxt else None
-    state.save()
+    state.save()    # before the story: Ctrl-C there must not cost the pass
+    ui.debrief(mission)
     if nxt:
         ui.info(f"[bold]Next up:[/] mission {nxt.label} — {nxt.title}")
         ui.info("[dim]Preparing the fleet for the next mission…[/]")
@@ -331,7 +331,8 @@ def cmd_solution(args) -> None:
         if not done:
             ui.error("no completed missions yet — solutions unlock after you pass a mission")
             sys.exit(1)
-        mission = done[-1]
+        # by time, not place: updates can add missions to acts already played
+        mission = max(reversed(done), key=lambda m: state.completed[m.id].get("passed_at", 0))
     if not state.is_complete(mission.id):
         ui.error(f"mission {mission.label} isn't passed yet — no spoilers. "
                  "(`quest hint` is the sanctioned way to get unstuck.)")
@@ -390,7 +391,14 @@ def cmd_nuke(args) -> None:
         if answer.strip() != "nuke":
             ui.info("aborted")
             return
-    docker_env.nuke()
+    try:
+        ok, msg = docker_env.docker_available()
+        if not ok:
+            raise docker_env.DockerError(msg)
+        docker_env.nuke()
+    except docker_env.DockerError as e:
+        ui.error(f"could not remove the servers, so your progress was kept too: {e}")
+        sys.exit(1)
     state_path = config.state_file()
     if state_path.exists():
         state_path.unlink()

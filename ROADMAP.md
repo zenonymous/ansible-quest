@@ -9,11 +9,10 @@ easy to run for people who didn't build it. Found a bug, or got stuck on a
 mission? [Open an issue](https://github.com/zenonymous/ansible-quest/issues).
 Reports from real players outrank everything below.
 
-## Now: a sturdier engine (0.3.x)
+## Now: loose ends (0.3.x)
 
 | Item | Why it matters |
 |---|---|
-| **Test the engine more deeply** | Unit tests cover about half of it. The `quest check` flow and the validators come first. |
 | **Settle `QUEST_HOME`** | It should either work everywhere or be documented as internal. |
 
 ## Later: if players want it
@@ -27,6 +26,14 @@ Reports from real players outrank everything below.
   missions. It overlaps with acts 5 and 9, so it has to earn its place.
 
 ## Done
+
+**0.3.1**
+
+- Checks no longer reject correct work when Ansible is set to show results as
+  YAML.
+- A check can't pass because its server is gone, and three smaller mistakes in
+  the checks and commands are fixed.
+- Unit tests now cover most of the engine, up from about half.
 
 **0.3.0**
 

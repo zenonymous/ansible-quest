@@ -73,6 +73,7 @@ silently drop an assertion.
   against the learner's real artifacts in the workspace (`playbook_idempotent`
   runs their playbook twice and requires `changed=0`; `workspace_scan_absent`
   greps for a plaintext secret; `local_command`/`local_file_*`).
+  They always get Ansible's results as JSON, whatever the learner's config says.
 - `config.py` — constants (`BASE_IMAGE`, `CONTAINER_PREFIX`, `NETWORK_NAME`,
   `MANAGED_USER=deploy`) and all path resolution (keys off `QUEST_HOME` /
   `QUEST_WORKSPACE`, both env-overridable).

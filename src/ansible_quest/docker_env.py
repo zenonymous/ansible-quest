@@ -108,7 +108,8 @@ def docker_exec(host: str, cmd: str, timeout: int = 60,
     """Run a shell command inside a fleet container. Used by mission setup and
     by the validator, so checks never depend on the learner's SSH config.
 
-    Raises DockerTimeout when `timeout` runs out. After Ctrl-C the command is
+    Raises DockerTimeout when `timeout` runs out, and DockerError if the server
+    isn't there: a command that failed did run. After Ctrl-C the command is
     left to finish within that limit: some checks stop a service and put it
     back, and stopping them halfway would leave it off."""
     started = time.monotonic()
@@ -124,7 +125,18 @@ def docker_exec(host: str, cmd: str, timeout: int = 60,
     # 124 alone is not proof: the command may use `timeout` itself
     if proc.returncode == 124 and time.monotonic() - started >= timeout:
         raise too_slow
+    # `docker exec` exits 1 when there is no such server, which looks like an
+    # answer: "the file isn't there". Only believe a failure from a live one.
+    if proc.returncode != 0 and not _is_up(host):
+        raise DockerError(f"{host} is not running "
+                          f"(try: docker logs {container_name(host)}, or `quest reset`)")
     return proc
+
+
+def _is_up(host: str) -> bool:
+    proc = _run(["docker", "inspect", "--format", "{{.State.Running}}",
+                 container_name(host)], timeout=30, check=False)
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
 def compose_spec(hosts: list[str]) -> dict:
