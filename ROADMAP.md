@@ -1,6 +1,6 @@
 # Roadmap
 
-Where Ansible Quest is heading after 0.2.2. This is a spare-time project, so
+Where Ansible Quest is heading after 0.3.0. This is a spare-time project, so
 there are no dates: **Now** is what gets worked on first, and **Later** depends
 on what players say. The order can change.
 
