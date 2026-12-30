@@ -235,7 +235,9 @@ checks:
       # put the clock back whatever happens, or the next check starts without it
       trap 'systemctl start nimbus-selfheal.timer' EXIT
       systemctl stop nimbus-selfheal.timer
-      timeout --foreground 60 bash -c 'while systemctl is-active nimbus-selfheal.service >/dev/null 2>&1; do sleep 1; done'
+      # Let a heal that is under way finish: knocking during one starts nothing.
+      # A running oneshot is "activating", which is-active's exit code calls down.
+      timeout --foreground 60 bash -c 'while systemctl is-active nimbus-selfheal.service | grep -qE "^(active|activating|deactivating)$"; do sleep 1; done'
       systemctl stop nimbus-agent
       timeout --foreground 5 curl -s telnet://127.0.0.1:9000 >/dev/null 2>&1 || true
       timeout --foreground 45 bash -c 'until systemctl is-active nimbus-agent >/dev/null 2>&1; do sleep 2; done' &&

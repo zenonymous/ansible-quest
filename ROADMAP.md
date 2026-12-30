@@ -33,6 +33,8 @@ Reports from real players outrank everything below.
 - Missions are now played with Ansible 15 and current versions of ansible-lint
   and Molecule. That needs Python 3.13, which Debian 13 has; older versions may
   still work, with older tools.
+- The act 8 doorbell check could reject correct work if it ran while a server
+  was already healing itself. It now waits for that to finish.
 
 **0.2.2**
 

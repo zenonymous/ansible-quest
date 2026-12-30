@@ -14,6 +14,8 @@ ansible==15.1.0
 ansible-core==2.22.1
 ansible-compat==26.11.1
 ansible-lint==26.11.1
+# 51 makes every ansible command open with a deprecation warning (core 2.22.1)
+cryptography==50.0.2
 molecule==26.12.0
 molecule-plugins==26.11.0
 pytest-xdist==3.9.0
